@@ -16,7 +16,7 @@ flowchart TB
     BUF["GPU buffers<br/>8 object buffers + 2 grid buffers"]
     COMP["GPU compute<br/>nbody.comp → integrate.comp → grid.comp"]
     DRAW["GPU graphics<br/>grid.vert + grid.frag<br/>objects.vert + objects.frag"]
-    CSV["numerical_error/optimized_positions.csv<br/>checkpoint từ GPU CurrentState"]
+    CSV["numerical_error/optimized_positions_&lt;n&gt;.csv<br/>state, acceleration và force mỗi bước"]
 
     MAIN --> FUN
     FUN --> MEM
@@ -57,10 +57,10 @@ flowchart TD
     GRID --> ALLOC["ComputePipeline(gridVertices)<br/>tạo/bind 15 buffers; map 8 object buffers"]
     ALLOC --> MAT["objectGpuState(0, objectCount)<br/>materialize toàn bộ object ban đầu"]
     MAT --> VAO["InitializeGridRenderingResources()<br/>VAO đọc trực tiếp DeformedGrid; tạo EBO"]
-    VAO --> INIT["captureGpuTrajectorySample()<br/>lưu mẫu CurrentState ban đầu"]
+    VAO --> INIT["Mở CSV đánh số thứ tự"]
     INIT --> LOOP["Vòng lặp frame<br/>xem sơ đồ ở mục 3"]
     LOOP --> EXIT["Khi đóng cửa sổ hoặc running=false"]
-    EXIT --> SAVE["SavePositions() nếu chưa lưu"]
+    EXIT --> SAVE["Đóng CSV"]
     SAVE --> CLEAN["Cleanup()<br/>mesh, VAO/EBO, buffers, programs, GLFW"]
     CLEAN --> RET["return 0"]
 
@@ -97,34 +97,33 @@ flowchart TD
     TIME --> BEGIN["BeginFrame()<br/>clear color + depth"]
     BEGIN --> CAM["UpdateCamera()<br/>view uniform cho 2 graphics programs"]
     CAM --> SYNC["RunObjectStateSync(window, objectCount)"]
-    SYNC --> TRANS["RunGpuStateTransition(..., epsilon, pause, dt)<br/>nbody → integration → swap"]
-    TRANS --> SAMPLE{"chưa saved và<br/>(numofFrames+1) chia hết 96?"}
-    SAMPLE -->|"có"| CAP["captureGpuTrajectorySample()<br/>wait fence, đọc mapped CurrentState"]
-    CAP --> ENOUGH{"đủ số mẫu?"}
-    ENOUGH -->|"có"| CSV["SavePositions()<br/>saved = true"]
-    ENOUGH -->|"chưa"| GRID["RunGridCompute()<br/>grid.comp + vertex-fetch barrier"]
-    CSV --> GRID
-    SAMPLE -->|"không"| GRID
+    SYNC --> TREE["RunOctreeConstruction() → RunMassAggregation()"]
+    TREE --> TRANS["RunBarnesHutStateTransition()"]
+    TRANS --> BH["Barnes-Hut → capture CSV nếu đang chạy và step < 960"]
+    BH --> INTEGRATE["Collision → integration → swap"]
+    INTEGRATE --> GRID["RunGridCompute()<br/>grid.comp + vertex-fetch barrier"]
     GRID --> DG["DrawGrid()<br/>grid.vert + grid.frag"]
     DG --> DO["DrawObjects()<br/>objects.vert + objects.frag"]
     DO --> SW["glfwSwapBuffers(window)"]
     SW --> EVENTS["glfwPollEvents()<br/>các input callback có thể chạy tại đây"]
     EVENTS --> STATS["Cập nhật FPS, frame time, numofFrames"]
     STATS --> CHECK
-    CHECK -->|"không"| END["Ghi các mẫu đã thu nếu chưa lưu<br/>Cleanup()"]
+    CHECK -->|"không"| END["Đóng CSV<br/>Cleanup()"]
 ```
 
 - `deltaTime` phục vụ camera và tăng mass của object đang tạo. Nó không được đưa vào shader tích phân.
 - `RunObjectStateSync()` gọi lần lượt `UpdateInitializingObject()`, đồng bộ count/capacity khi cần, rồi `SynchronizeObjectGpuProperties()` cho object cuối nếu đang initializing.
-- `RunGpuStateTransition()` trả về ngay khi `N == 0`; khi đó không dispatch N-body/integration và không swap. Grid compute vẫn chạy với N bằng 0 để ghi lưới phẳng.
-- `pause` vẫn chạy N-body để tính acceleration/collision từ snapshot hiện tại. Integration copy nguyên state sang Next, sau đó vẫn swap.
+- `RunBarnesHutStateTransition()` trả về ngay khi `N == 0`; khi đó không dispatch Barnes-Hut/integration và không swap. Grid compute vẫn chạy với N bằng 0 để ghi lưới phẳng.
+- `pause` vẫn chạy Barnes-Hut và collision từ snapshot hiện tại, nhưng không ghi CSV hoặc tăng `simulationStep`. Integration copy nguyên state sang Next, sau đó vẫn swap.
 - CPU gửi lệnh theo đúng thứ tự trên trong cùng OpenGL context. Các nhánh trong sơ đồ dữ liệu ở mục sau biểu diễn quan hệ producer/consumer, không khẳng định các pass được submit song song.
 
 ### 3.1. Nhánh xuất quỹ đạo
 
-`main()` đặt `dt = 1/96`, `T = 10`, `numSteps = 960`, `trajectorySampleInterval = 96`, dự kiến 11 mẫu: mẫu đầu + mỗi 96 frame. Mỗi lần lấy mẫu gọi `WaitForGpuCompletion()` rồi đọc `CurrentState.MappedPtr<GpuObjectState>()`. Không đọc toàn bộ vị trí về CPU mỗi frame trong đường render thông thường.
+Baseline và optimized ghi tối đa 960 bước (`dt = 1/96`, `T = 10`) vào các file tương đối `numerical_error/baseline_positions_<n>.csv` và `numerical_error/optimized_positions_<n>.csv`. File được tạo độc quyền, không ghi đè các lần đo trước. Chương trình vẫn chạy sau khi đủ mẫu; đóng sớm sẽ để lại dữ liệu đã ghi.
 
-`SavePositions("numerical_error/optimized_positions.csv", positions, dt*96)` ghi `time,step,object_id,x,y,z`. `step` là chỉ số mẫu; `object_id` hiện là chỉ số slot trong mẫu, **không phải** `Object::id`. Điều kiện lấy mẫu đếm frame kể cả khi pause, nên nhãn thời gian CSV là thời gian danh nghĩa theo số mẫu. Sau khi đủ mẫu và lưu, chương trình vẫn tiếp tục chạy.
+Mỗi bước không pause ghi một dòng cho mỗi object theo header `time,step,object_id,px,py,pz,vx,vy,vz,ax,ay,az,fx,fy,fz`, với `time = step * dt`, `force = mass * acceleration`. `object_id` là chỉ số slot, không phải `Object::id`. Optimized chờ GPU và đọc `CurrentState`, `ObjectPhysical`, `ObjectAcceleration` sau Barnes-Hut và trước integration; mẫu đầu tại `t=0`. Baseline cũng tính gia tốc của tất cả object từ cùng trạng thái trước khi cập nhật vị trí. Hai file có cùng số dòng khi chạy đủ 960 bước với cùng số object ở từng bước.
+
+So sánh một cặp file được chọn bằng `python src/benchmark.py numerical_error/baseline_positions_1.csv numerical_error/optimized_positions_1.csv`.
 
 ## 4. Các shader kết nối với nhau qua dữ liệu
 
@@ -654,9 +653,9 @@ flowchart LR
 
     B["main baseline"] --> CPU["Direct N-body CPU<br/>update từng Object, CPU grid"]
     CPU --> BG["Graphics shader nhúng<br/>draw từng VAO/VBO"]
-    CPU --> BC["baseline_positions.csv"]
+    CPU --> BC["baseline_positions_&lt;n&gt;.csv"]
     BC --> ERR["main numerical_error<br/>ReadCSV, ghép Key, tính sai số"]
-    OPT["optimized_positions.csv"] --> ERR
+    OPT["optimized_positions_&lt;n&gt;.csv"] --> ERR
     ERR --> OUT["position_error.csv<br/>dx,dy,dz,error,mape; RMSE trên stdout"]
 ```
 

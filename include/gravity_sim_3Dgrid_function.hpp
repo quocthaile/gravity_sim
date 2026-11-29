@@ -22,10 +22,8 @@ extern const float kSpeedOfLight; // đổi từ float qua double
 
 // numerical error
 extern double dt;
-void SavePositions(const char *filename, const std::vector<std::vector<glm::vec3>> &positions,
-                   double dt);
-
 class Object;
+class TrajectoryCsv;
 
 // Stable logical object identity used for validation/result matching. It is independent of the
 // object's vector index or GPU slot. 0 is reserved as "unassigned"; allocated IDs start at 1.
@@ -106,22 +104,40 @@ void InitializeGridRenderingResources(const std::vector<glm::vec4> &gridVertices
                                       const std::vector<unsigned int> &gridIndices);
 void ComputePipeline(const std::vector<glm::vec4> &basePositions);
 void RunOctreeConstruction(GLuint boundingBoxShaderProgram, GLuint octreeBuildShaderProgram,
-                           const ComputeUniformLocations &locations, size_t objectCount,
-                           bool validateDebug = true);
+                           const ComputeUniformLocations &locations, size_t objectCount);
 void RunMassAggregation(GLuint computeShaderProgram, size_t objectCount,
                         bool validateDebug = true);
-std::string RunMassAggregationBenchmark(GLuint boundingBoxShaderProgram,
-                                        GLuint octreeBuildShaderProgram,
-                                        GLuint massAggregationShaderProgram);
-std::string RunAccelerationBenchmark(const ShaderPrograms &shaderPrograms,
-                                     const ComputeUniformLocations &locations);
-std::string RunTrajectoryBenchmark(const ShaderPrograms &shaderPrograms,
-                                   const ComputeUniformLocations &locations);
+
+struct MassAggregationNodeResult
+{
+    std::size_t nodeIndex = 0;
+    std::size_t parentIndex = std::numeric_limits<std::size_t>::max();
+    bool leaf = false;
+    std::size_t childCount = 0;
+    std::vector<std::size_t> childIndices;
+    std::size_t objectCount = 0;
+    double massGpu = 0.0;
+    double massReference = 0.0;
+    double massAbsoluteError = 0.0;
+    glm::dvec3 comGpu{0.0};
+    glm::dvec3 comReference{0.0};
+    double comAbsoluteError = 0.0;
+};
+
+struct MassAggregationValidation
+{
+    std::vector<MassAggregationNodeResult> nodes;
+    std::size_t activeObjectCount = 0;
+    std::size_t leafCount = 0;
+    double rootMassError = 0.0;
+    double rootComError = 0.0;
+};
+
+MassAggregationValidation ValidateMassAggregation(std::size_t objectCount);
 void RunBarnesHutCompute(GLuint computeShaderProgram, const ComputeUniformLocations &locations,
-                         size_t objectCount, float epsilon, float theta,
-                         bool validateDebug = true);
+                         size_t objectCount, float epsilon, float theta);
 void RunCollisionCompute(GLuint computeShaderProgram, const ComputeUniformLocations &locations,
-                         size_t objectCount, bool validateDebug = true);
+                         size_t objectCount);
 void RunNBodyCompute(GLuint computeShaderProgram, const ComputeUniformLocations &locations,
                      size_t objectCount, float epsilon);
 void RunIntegration(GLuint computeShaderProgram, const ComputeUniformLocations &locations,
@@ -133,10 +149,10 @@ void RunGpuStateTransition(GLuint nbodyShaderProgram, GLuint integrateShaderProg
 void RunBarnesHutStateTransition(GLuint barnesHutShaderProgram, GLuint collisionShaderProgram,
                                 GLuint integrateShaderProgram,
                                 const ComputeUniformLocations &locations, size_t objectCount,
-                                float epsilon, float theta, bool paused, double timeStep);
+                                float epsilon, float theta, bool paused, double timeStep,
+                                TrajectoryCsv *trajectory, std::size_t simulationStep);
 void RunGridCompute(GLuint computeShaderProgram, const ComputeUniformLocations &locations,
                     size_t objectCount);
-void CaptureGpuTrajectorySample(std::vector<std::vector<glm::vec3>> &positions);
 void Cleanup(const ShaderPrograms &shaderPrograms);
 void BeginFrame();
 void UpdateInitializingObject(GLFWwindow *window);
@@ -156,6 +172,7 @@ std::vector<unsigned int> CreateGridIndices(int divisions);
 std::vector<Object> CreateRandomOrbiters(int count, const glm::vec3 &center, float centralMass);
 std::vector<Object> CreateObjects(const std::string &objectFilePath = {},
                                   int randomObjectCount = 0);
+std::vector<Object> LoadObjectsFromInputFile(const std::string &objectFilePath);
 class Object
 {
   public:

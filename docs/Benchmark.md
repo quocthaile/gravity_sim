@@ -177,8 +177,6 @@ E_{COM}=
 
 Không sử dụng MAPE cho tâm khối vì các thành phần tọa độ có thể bằng hoặc gần 0.
 
-Do phép tính trên GPU dùng `float`, so sánh khối lượng dùng sai số tuyệt đối `1e-6` và sai số tương đối `1e-5`. Với từng thành phần tâm khối, thang đo tương đối còn xét đường kính node để không đặt ngưỡng quá nhỏ khi tâm khối gần 0.
-
 ### 1.4. Các điều kiện cần xác minh
 
 - Tổng khối lượng của node gốc phải bằng tổng khối lượng của toàn bộ vật thể.
@@ -200,6 +198,10 @@ Lưu dữ liệu kiểm thử theo từng node, bao gồm:
 - Sai số tuyệt đối tâm khối.
 
 Chỉ chuyển sang giai đoạn 2 sau khi đã xác minh được tính đúng đắn của Mass Aggregation.
+
+Chạy giai đoạn 1 bằng executable riêng `mass_aggregation_benchmark`. Chạy từ thư mục gốc
+repository hoặc thư mục chứa executable để tìm được thư mục `shaders`; kết quả được lưu trong
+`numerical_error/` tương đối với thư mục làm việc.
 
 ---
 
@@ -323,9 +325,6 @@ Lưu ý: Không thực hiện phép chia khi độ lớn gia tốc tham chiếu 
 
 In các kết quả tổng hợp ra terminal để có thể theo dõi trực tiếp từng cấu hình kiểm thử.
 
-Chạy riêng giai đoạn này bằng `gravity_sim_3Dgrid --acceleration-benchmark`. Chế độ này tạo
-snapshot kiểm thử xác định, chỉ tính gia tốc và không chạy bước tích phân.
-
 ---
 
 # GIAI ĐOẠN 3: ĐÁNH GIÁ SAI SỐ QUỸ ĐẠO SAU QUÁ TRÌNH MÔ PHỎNG
@@ -393,8 +392,6 @@ Nếu Baseline cập nhật trực tiếp từng vật thể theo kiểu tuần 
 Có thể sử dụng hai mảng trạng thái CurrentState và NextState hoặc cơ chế tương đương để đảm bảo việc cập nhật đồng bộ.
 
 Hai chương trình phải sử dụng cùng quy tắc tích phân và cùng quy ước thứ tự tính toán. Không được thay đổi thuật toán tích phân của một chương trình mà không kiểm tra ảnh hưởng đến tính công bằng của phép so sánh.
-
-Hai chương trình cùng áp dụng quy tắc va chạm hiện có: với mỗi vật thể chồng lấn, nhân vận tốc sau khi cộng gia tốc với `-0.2`. Cả hai dùng Semi-implicit Euler: cập nhật vận tốc trước, sau đó dùng vận tốc mới để cập nhật vị trí. Baseline tính trạng thái bằng `double`; trạng thái trên GPU dùng `float`, vì vậy sai số số học do độ chính xác lưu trữ cũng có thể xuất hiện.
 
 ## 3.3. Các chỉ số đánh giá
 
@@ -485,8 +482,6 @@ Chỉ số này đánh giá sai lệch vận tốc của toàn bộ vật thể 
 
 Các chỉ số tổng hợp phải được tính riêng cho từng thời điểm lấy mẫu, không gộp toàn bộ thời gian thành một giá trị duy nhất mà không lưu thông tin thời điểm.
 
-Chương trình chạy 3 lần cho mỗi cấu hình theo thiết lập chung. Dữ liệu ban đầu được lưu một lần và dùng lại cho cả ba lần chạy.
-
 ---
 
 # 4. TỔ CHỨC VÀ LƯU KẾT QUẢ
@@ -563,14 +558,6 @@ Ví dụ:
 9. Không đưa phép đo hiệu năng vào kế hoạch này. Không thêm các chỉ số thời gian thực thi, FPS, CPU usage hoặc GPU usage.
 
 10. Ưu tiên thay đổi ít nhất có thể đối với mã nguồn mô phỏng hiện tại. Những phần phục vụ benchmark nên được tổ chức riêng để không làm thay đổi luồng mô phỏng thông thường.
-
-Chạy từng giai đoạn bằng một tùy chọn riêng:
-
-- `gravity_sim_3Dgrid --mass-aggregation-benchmark`
-- `gravity_sim_3Dgrid --acceleration-benchmark`
-- `gravity_sim_3Dgrid --trajectory-benchmark`
-
-Mỗi lần chạy tạo một thư mục kết quả mới trong `numerical_error`; không ghi đè kết quả trước đó.
 
 ## 6. Tiêu chuẩn hoàn thành
 

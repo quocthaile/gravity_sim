@@ -8,7 +8,15 @@
 #include <iomanip>
 #include <iostream>
 #include <random>
+#include <sstream>
+#include <stdexcept>
 #include <vector>
+#include "trajectory_csv.hpp"
+
+namespace
+{
+constexpr const char *kObjectInputFilePath = "input/default_objects.csv";
+}
 
 const char *vertexShaderSource = R"glsl(#version 330 core
 layout(location=0)in vec3 aPos;uniform mat4 model;uniform mat4 view;uniform mat4 projection;
@@ -40,43 +48,6 @@ float initMass = 5.0f * pow(10, 20) / 5;
 
 // numerical error
 double dt = 1.0 / 96.0;
-void SavePositions(const char *filename, const std::vector<std::vector<glm::vec3>> &positions,
-                   double dt)
-{
-    std::ofstream file(filename);
-
-    if (!file.is_open())
-    {
-        std::cerr << "Cannot open file: " << filename << '\n';
-        return;
-    }
-
-    file << "time,step,object_id,x,y,z\n";
-    file << std::setprecision(10);
-
-    for (size_t step = 0; step < positions.size(); ++step)
-    {
-        double simulationTime = static_cast<double>(step) * dt;
-
-        for (size_t objectId = 0; objectId < positions[step].size(); ++objectId)
-        {
-            const auto &p = positions[step][objectId];
-
-            file << simulationTime << ',' << step << ',' << objectId << ',' << p.x << ',' << p.y
-                 << ',' << p.z << '\n';
-        }
-    }
-
-    if (!file.good())
-    {
-        std::cerr << "Error writing CSV: " << filename << '\n';
-    }
-    else
-    {
-        std::cout << "Saved positions to " << filename << '\n';
-    }
-}
-
 GLFWwindow *StartGLU();
 GLuint CreateShaderProgram(const char *vertexSource, const char *fragmentSource);
 void CreateVBOVAO(GLuint &VAO, GLuint &VBO, const float *vertices, size_t vertexCount);
@@ -303,7 +274,25 @@ std::vector<Object> CreateObjects(const std::string &objectFilePath, int randomO
     return defaultObjects;
 }
 
-int main()
+static std::vector<Object> LoadObjectsFromInputFile(const std::string &objectFilePath)
+{
+    if (objectFilePath.empty())
+    {
+        throw std::invalid_argument("Object input file path must not be empty");
+    }
+
+    std::vector<Object> loadedObjects = CreateObjects(objectFilePath, 0);
+    if (loadedObjects.empty())
+    {
+        throw std::runtime_error("Object input file contains no object rows: " + objectFilePath);
+    }
+
+    std::cout << "Loaded " << loadedObjects.size() << " objects from input file: "
+              << objectFilePath << std::endl;
+    return loadedObjects;
+}
+
+int main() try
 {
     GLFWwindow *window = StartGLU();
     GLuint shaderProgram = CreateShaderProgram(vertexShaderSource, fragmentShaderSource);
@@ -328,7 +317,15 @@ int main()
     //     // Object(glm::vec3(-250, 0, 0), glm::vec3(0, -50, 0), 7.34767309*pow(10, 22), 3344),
     //     Object(glm::vec3(0, 0, 0), glm::vec3(0, 0, 0), 5.97219*pow(10, 24), 5515),
     // };
-    objs = CreateObjects({}, 200);
+    try
+    {
+        objs = LoadObjectsFromInputFile(kObjectInputFilePath);
+    }
+    catch (const std::exception &error)
+    {
+        std::cerr << "Failed to initialize objects from input file: " << error.what() << std::endl;
+        return 1;
+    }
     std::cout << "Object list: " << std::endl;
     for (size_t i = 0; i < objs.size(); ++i)
     {
@@ -361,11 +358,10 @@ int main()
     double frameTime = 0.0;
     std::cout << "Starting main loop..." << std::endl;
     auto startLoopTime = std::chrono::high_resolution_clock::now();
-    double T = 10.0;
-    int numSteps = static_cast<int>(T / dt);
-    std::vector<std::vector<glm::vec3>> positions;
-    positions.reserve(numSteps);
-    bool saved = false;
+    constexpr double measurementDuration = 10.0;
+    const auto numSteps = static_cast<std::size_t>(measurementDuration / dt);
+    std::size_t simulationStep = 0;
+    TrajectoryCsv trajectory("baseline_positions");
     int numofFrames = 0;
     while (!glfwWindowShouldClose(window) && running == true)
     {
@@ -418,16 +414,23 @@ int main()
         auto startNBodyTime = std::chrono::high_resolution_clock::now();
         // double dt[5] = { 1.0/47.0, 1.0 / 94.0, 1.0 / 188.0, 1.0 / 376.0, 1.0 / 752.0 };
 
-        // One simulation step per rendered frame.
+        // Compute all accelerations from the same state before updating any object.
+        std::vector<glm::vec3> accelerations(objs.size(), glm::vec3(0.0f));
+        std::vector<glm::vec3> nextVelocities;
+        nextVelocities.reserve(objs.size());
+        for (const auto &obj : objs)
         {
-            for (auto &obj : objs)
+            nextVelocities.push_back(obj.velocity);
+        }
+        if (!pause)
+        {
+            for (size_t i = 0; i < objs.size(); ++i)
             {
-                glUniform4f(objectColorLoc, obj.color.r, obj.color.g, obj.color.b,
-                            obj.color.a); // hạn chế sl đọc ghi
-
-                for (auto &obj2 : objs)
+                auto &obj = objs[i];
+                for (size_t j = 0; j < objs.size(); ++j)
                 {
-                    if (&obj2 != &obj && !obj.Initalizing && !obj2.Initalizing)
+                    const auto &obj2 = objs[j];
+                    if (i != j && !obj.Initalizing && !obj2.Initalizing)
                     {
                         float dx = obj2.GetPos()[0] - obj.GetPos()[0];
                         float dy = obj2.GetPos()[1] - obj.GetPos()[1];
@@ -436,60 +439,56 @@ int main()
 
                         if (distance > 0)
                         {
-                            std::vector<float> direction = {dx / distance, dy / distance,
-                                                            dz / distance};
+                            glm::vec3 direction(dx / distance, dy / distance, dz / distance);
                             distance *= 1000;
                             double Gforce = (G * obj.mass * obj2.mass) / (distance * distance);
 
                             float acc1 = Gforce / obj.mass;
-                            std::vector<float> acc = {direction[0] * acc1, direction[1] * acc1,
-                                                      direction[2] * acc1};
-                            if (!pause)
-                            {
-                                obj.accelerate(acc[0], acc[1], acc[2], dt);
-                            }
-
-                            // collision
-                            obj.velocity *= obj.CheckCollision(obj2);
+                            const glm::vec3 acc = direction * acc1;
+                            accelerations[i] += acc;
+                            nextVelocities[i].x += acc.x * dt;
+                            nextVelocities[i].y += acc.y * dt;
+                            nextVelocities[i].z += acc.z * dt;
+                            nextVelocities[i] *= obj.CheckCollision(obj2);
                         }
                     }
                 }
-                if (obj.Initalizing)
-                {
-                    obj.radius =
-                        pow(((3 * obj.mass / obj.density) / (4 * 3.14159265359)), (1.0f / 3.0f)) /
-                        100000;
-                    obj.UpdateVertices();
-                }
-
-                // update positions
-                if (!pause)
-                {
-                    obj.UpdatePos(dt);
-                }
-
-                glm::mat4 model = glm::mat4(1.0f);
-                model = glm::translate(model, obj.position); // Apply position here
-                glUniformMatrix4fv(modelLoc, 1, GL_FALSE, glm::value_ptr(model));
-                glBindVertexArray(obj.VAO);
-                glDrawArrays(GL_TRIANGLES, 0, obj.vertexCount / 3);
             }
-
-            if (!pause && !saved)
+            if (simulationStep < numSteps)
             {
-                positions.emplace_back();
-                for (auto &obj : objs)
+                for (size_t i = 0; i < objs.size(); ++i)
                 {
-                    positions.back().push_back(obj.GetPos());
+                    trajectory.WriteObject(simulationStep, dt, i, objs[i].position, objs[i].velocity,
+                                           accelerations[i], objs[i].mass);
                 }
-                if (static_cast<int>(positions.size()) >= numSteps)
-                {
-                    SavePositions(
-                        "E:/UIT/KLTN/ver3/gravity_sim/numerical_error/baseline_positions.csv",
-                        positions, dt);
-                    saved = true;
-                }
+                trajectory.FinishStep();
             }
+        }
+        for (size_t i = 0; i < objs.size(); ++i)
+        {
+            auto &obj = objs[i];
+            glUniform4f(objectColorLoc, obj.color.r, obj.color.g, obj.color.b, obj.color.a);
+            if (obj.Initalizing)
+            {
+                obj.radius =
+                    pow(((3 * obj.mass / obj.density) / (4 * 3.14159265359)), (1.0f / 3.0f)) /
+                    100000;
+                obj.UpdateVertices();
+            }
+            if (!pause)
+            {
+                obj.velocity = nextVelocities[i];
+                obj.UpdatePos(dt);
+            }
+            glm::mat4 model = glm::mat4(1.0f);
+            model = glm::translate(model, obj.position);
+            glUniformMatrix4fv(modelLoc, 1, GL_FALSE, glm::value_ptr(model));
+            glBindVertexArray(obj.VAO);
+            glDrawArrays(GL_TRIANGLES, 0, obj.vertexCount / 3);
+        }
+        if (!pause)
+        {
+            ++simulationStep;
         }
 
         auto endNBodyTime = std::chrono::high_resolution_clock::now();
@@ -518,24 +517,24 @@ int main()
         }
         numofFrames++;
     }
-    if (!saved && !positions.empty())
-    {
-        SavePositions("E:/UIT/KLTN/ver3/gravity_sim/numerical_error/baseline_positions.csv",
-                      positions, dt);
-    }
+    trajectory.Close();
 
     for (auto &obj : objs)
     {
         glDeleteVertexArrays(1, &obj.VAO);
         glDeleteBuffers(1, &obj.VBO);
     }
-
     glDeleteVertexArrays(1, &gridVAO);
     glDeleteBuffers(1, &gridVBO);
 
     glDeleteProgram(shaderProgram);
     glfwTerminate();
     return 0;
+}
+catch (const std::exception &error)
+{
+    std::cerr << "Simulation failed: " << error.what() << std::endl;
+    return 1;
 }
 
 GLFWwindow *StartGLU()

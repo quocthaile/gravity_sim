@@ -73,13 +73,19 @@ bool ReadCSV(const string &filename, map<Key, Position> &positions)
     return true;
 }
 
-int main()
+int main(int argc, char **argv)
 {
     map<Key, Position> baseline;
     map<Key, Position> optimized;
 
-    if (!ReadCSV("E:/UIT/KLTN/ver3/gravity_sim/numerical_error/baseline_positions.csv", baseline) ||
-        !ReadCSV("E:/UIT/KLTN/ver3/gravity_sim/numerical_error/optimized_positions.csv", optimized))
+    if (argc != 1 && argc != 3)
+    {
+        cerr << "Usage: benchmark [baseline.csv optimized.csv]\n";
+        return 1;
+    }
+    const string baselinePath = argc == 3 ? argv[1] : "numerical_error/baseline_positions.csv";
+    const string optimizedPath = argc == 3 ? argv[2] : "numerical_error/optimized_positions.csv";
+    if (!ReadCSV(baselinePath, baseline) || !ReadCSV(optimizedPath, optimized))
     {
         return 1;
     }
@@ -96,7 +102,7 @@ int main()
         return 1;
     }
 
-    ofstream out("E:/UIT/KLTN/ver3/gravity_sim/numerical_error/position_error.csv");
+    ofstream out("numerical_error/position_error.csv");
     if (!out.is_open())
     {
         cerr << "Cannot create output file.\n";
