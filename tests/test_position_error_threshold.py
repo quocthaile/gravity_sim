@@ -22,23 +22,33 @@ class PositionErrorThresholdTest(unittest.TestCase):
 
             baseline = output_dir / "baseline_positions.csv"
             optimized = output_dir / "optimized_positions.csv"
-            header = "time,step,object_id,x,y,z\n"
+            header = (
+                "time,step,object_id,px,py,pz,vx,vy,vz,ax,ay,az,fx,fy,fz,rms_radius\n"
+            )
+
+            def row(object_id, x, y, z):
+                return (
+                    f"0,0,{object_id},{x},{y},{z},"
+                    + ",".join(["0"] * 9 + ["5"])
+                    + "\n"
+                )
+
             baseline.write_text(
                 header
-                + "0,0,0,10,0,0\n"
-                + "0,0,1,3,4,0\n"
-                + "0,0,2,10,0,0\n"
-                + "0,0,3,0,0,0\n"
-                + "0,0,4,0,0,0\n",
+                + row(0, 10, 0, 0)
+                + row(1, 3, 4, 0)
+                + row(2, 10, 0, 0)
+                + row(3, 0, 0, 0)
+                + row(4, 0, 0, 0),
                 encoding="utf-8",
             )
             optimized.write_text(
                 header
-                + "0,0,0,8,0,0\n"
-                + "0,0,1,0,0,0\n"
-                + "0,0,2,-1,0,0\n"
-                + "0,0,3,0,0,0\n"
-                + "0,0,4,1,0,0\n",
+                + row(0, 8, 0, 0)
+                + row(1, 0, 0, 0)
+                + row(2, -1, 0, 0)
+                + row(3, 0, 0, 0)
+                + row(4, 1, 0, 0),
                 encoding="utf-8",
             )
 
@@ -60,6 +70,12 @@ class PositionErrorThresholdTest(unittest.TestCase):
             self.assertTrue(all(math.isnan(float(row["mape"])) for row in rows[2:]))
             expected_rmse = math.sqrt((4 + 25 + 121 + 0 + 1) / 5)
             self.assertIn(f"RMSE tong the = {expected_rmse:.10f}", result.stdout)
+            summary_path = output_dir / "summary_error.csv"
+            with summary_path.open(encoding="utf-8", newline="") as output:
+                summary = next(csv.DictReader(output))
+            expected_nrmse = expected_rmse / 5 * 100
+            self.assertAlmostEqual(float(summary["nrmse"]), expected_nrmse)
+            self.assertEqual(summary["mape_samples"], "0")
 
 
 if __name__ == "__main__":

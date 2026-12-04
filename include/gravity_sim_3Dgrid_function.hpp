@@ -327,8 +327,3 @@ extern GpuMemoryManager gpuMemoryManager;
 extern size_t gridNodeCount;
 extern size_t gridIndexCount;
 extern size_t objectStateCapacity;
-
-// mass aggregation
-extern float CEll_SIZE;
-extern float worldMin;
-extern float worldMax;

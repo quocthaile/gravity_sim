@@ -83,10 +83,6 @@ int main() try
                      .count()
               << " ms" << std::endl;
 
-    // mass aggregation
-    std::cout << "Cell size: " << CEll_SIZE << std::endl;
-    // CreateObjectCellID(objs, objectCellID);
-
     int frameCount = 0;
     double fps = 0.0;
     double frameTime = 0.0;

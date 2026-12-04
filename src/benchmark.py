@@ -20,6 +20,7 @@ class Sample:
     velocity: Optional[Position] = None
     acceleration: Optional[Position] = None
     gravity_force: Optional[Position] = None
+    rms_radius: Optional[float] = None
 
 
 @dataclass
@@ -35,7 +36,9 @@ class ErrorSample:
 
 Key = Tuple[float, int, int]
 # Key = {timeIndex, step, objectIndex}
-SummaryRow = Tuple[str, str, Union[int, str], int, float, float, float, float, float, int, int]
+SummaryRow = Tuple[
+    str, str, Union[int, str], int, float, float, float, float, float, float, int, int
+]
 TRAJECTORY_HEADER = [
     "time", "step", "object_id", "px", "py", "pz", "vx", "vy", "vz",
     "ax", "ay", "az", "fx", "fy", "fz",
@@ -96,7 +99,10 @@ def read_csv(filename: Path, samples: Dict[Key, Sample]) -> bool:
                 if not math.isfinite(time_index) or not all(math.isfinite(value) for value in values):
                     raise ValueError("Non-finite CSV value")
                 position = Position(*values[0:3])
-                sample = Sample(position)
+                rms_radius = values[12] if len(row) == 16 else None
+                if rms_radius is not None and rms_radius < 0.0:
+                    raise ValueError("Negative RMS radius")
+                sample = Sample(position, rms_radius=rms_radius)
                 if len(row) in (15, 16):
                     sample.velocity = Position(*values[3:6])
                     sample.acceleration = Position(*values[6:9])
@@ -149,6 +155,10 @@ def calculate_rmse(errors: List[ErrorSample]) -> float:
     return math.sqrt(sum(sample.squared_error for sample in errors) / len(errors))
 
 
+def calculate_nrmse(errors: List[ErrorSample], baseline_rms_radius: float) -> float:
+    return calculate_rmse(errors) / baseline_rms_radius * 100.0
+
+
 def calculate_max_absolute_error(errors: List[ErrorSample]) -> float:
     return max(sample.error for sample in errors)
 
@@ -165,8 +175,13 @@ def calculate_mean_relative_error(relative_errors: List[float]) -> float:
     return sum(relative_errors) / len(relative_errors) if relative_errors else math.nan
 
 
-def summarize(errors: List[ErrorSample]) -> Tuple[float, float, float, float, float, int, int]:
-    percentages = [sample.mape for sample in errors if not math.isnan(sample.mape)]
+def summarize(
+    errors: List[ErrorSample], include_mape: bool = True
+) -> Tuple[float, float, float, float, float, int, int]:
+    percentages = (
+        [sample.mape for sample in errors if not math.isnan(sample.mape)]
+        if include_mape else []
+    )
     relative_errors = [
         sample.relative_error for sample in errors if not math.isnan(sample.relative_error)
     ]
@@ -187,6 +202,7 @@ def write_quantity_results(
     optimized: Dict[Key, Sample],
     quantity: str,
     select_quantity: Callable[[Sample], Optional[Position]],
+    baseline_rms_radius: Optional[float],
 ) -> List[SummaryRow]:
     by_time: DefaultDict[Tuple[float, int], List[ErrorSample]] = defaultdict(list)
     rows: List[Tuple[Key, ErrorSample]] = []
@@ -199,10 +215,13 @@ def write_quantity_results(
         rows.append((key, error))
         by_time[(key[0], key[1])].append(error)
 
-    time_stats = {key: summarize(errors) for key, errors in by_time.items()}
+    time_stats = {
+        key: summarize(errors, include_mape=quantity != "position")
+        for key, errors in by_time.items()
+    }
     header = (
         "time,step,object_id,dx,dy,dz,error,mape,relative_error,"
-        "rmse,max_absolute_error,mean_absolute_error,mean_absolute_percentage_error"
+        "rmse,nrmse,max_absolute_error,mean_absolute_error,mean_absolute_percentage_error"
     )
     with (numerical_error_dir / f"{quantity}_error.csv").open(
         "w", encoding="utf-8", newline=""
@@ -218,30 +237,81 @@ def write_quantity_results(
                 f"{format_value(sample.error)},{format_value(sample.mape)}"
             )
             stats = time_stats[(key[0], key[1])]
+            nrmse = (
+                calculate_nrmse(by_time[(key[0], key[1])], baseline_rms_radius)
+                if quantity == "position" and baseline_rms_radius is not None
+                else math.nan
+            )
             out.write(
                 original_line + "," + format_metric(sample.relative_error) + ","
-                + ",".join(format_metric(value) for value in stats[:4]) + "\n"
+                + ",".join(
+                    format_metric(value) for value in (stats[0], nrmse, *stats[1:4])
+                ) + "\n"
             )
             if quantity == "position":
                 print(original_line)
 
     summary_rows: List[SummaryRow] = []
     if quantity == "position":
-        print("RMSE tai tung moc thoi gian:")
+        print("RMSE va NRMSE tai tung moc thoi gian:")
     for (time_index, step), stats in sorted(time_stats.items()):
+        nrmse = (
+            calculate_nrmse(by_time[(time_index, step)], baseline_rms_radius)
+            if quantity == "position" and baseline_rms_radius is not None
+            else math.nan
+        )
         summary_rows.append(
-            (quantity, format_metric(time_index), step, len(by_time[(time_index, step)]), *stats)
+            (
+                quantity, format_metric(time_index), step, len(by_time[(time_index, step)]),
+                stats[0], nrmse, *stats[1:],
+            )
         )
         if quantity == "position":
             print(
-                f"timeIndex = {format_float(time_index)}, step = {step}, RMSE = {format_float(stats[0])}"
+                f"timeIndex = {format_float(time_index)}, step = {step}, "
+                f"RMSE = {format_float(stats[0])}, NRMSE = {format_float(nrmse)}%"
             )
-    overall = summarize([error for _, error in rows])
-    summary_rows.append((quantity, "all", "all", len(rows), *overall))
+    overall = summarize(
+        [error for _, error in rows], include_mape=quantity != "position"
+    )
+    overall_nrmse = (
+        calculate_nrmse([error for _, error in rows], baseline_rms_radius)
+        if quantity == "position" and baseline_rms_radius is not None
+        else math.nan
+    )
+    summary_rows.append(
+        (quantity, "all", "all", len(rows), overall[0], overall_nrmse, *overall[1:])
+    )
     if quantity == "position":
         print(f"\nSo mau da so sanh: {len(rows)}")
-        print(f"RMSE tong the = {format_float(overall[0])}")
+        print(
+            f"RMSE tong the = {format_float(overall[0])}, "
+            f"NRMSE tong the = {format_float(overall_nrmse)}%"
+        )
     return summary_rows
+
+
+def get_baseline_rms_radius(baseline: Dict[Key, Sample]) -> float:
+    initial_radii = [
+        sample.rms_radius
+        for (time_index, step, _), sample in baseline.items()
+        if time_index == 0.0 and step == 0
+    ]
+    if not initial_radii:
+        raise ValueError(
+            "Baseline CSV must include rms_radius at time=0, step=0 to calculate position NRMSE"
+        )
+
+    baseline_rms_radius = initial_radii[0]
+    if baseline_rms_radius is None or any(radius is None for radius in initial_radii):
+        raise ValueError(
+            "Baseline CSV must include rms_radius at time=0, step=0 to calculate position NRMSE"
+        )
+    if baseline_rms_radius <= 0.0:
+        raise ValueError("Baseline RMS radius at time=0 must be greater than zero")
+    if any(radius != baseline_rms_radius for radius in initial_radii):
+        raise ValueError("Inconsistent baseline rms_radius values at time=0, step=0")
+    return baseline_rms_radius
 
 
 def write_results(
@@ -250,11 +320,15 @@ def write_results(
     optimized: Dict[Key, Sample],
     quantities: Tuple[str, ...],
 ) -> None:
+    baseline_rms_radius = (
+        get_baseline_rms_radius(baseline) if "position" in quantities else None
+    )
     summary_rows = []
     for quantity in quantities:
         summary_rows.extend(
             write_quantity_results(
-                numerical_error_dir, baseline, optimized, quantity, QUANTITY_SELECTORS[quantity]
+                numerical_error_dir, baseline, optimized, quantity,
+                QUANTITY_SELECTORS[quantity], baseline_rms_radius,
             )
         )
 
@@ -264,18 +338,19 @@ def write_results(
         writer = csv.writer(out)
         writer.writerow(
             [
-                "quantity", "time", "step", "samples", "rmse", "max_absolute_error",
-                "mean_absolute_error", "mean_absolute_percentage_error", "mean_relative_error",
-                "mape_samples", "relative_error_samples",
+                "quantity", "time", "step", "samples", "rmse", "nrmse",
+                "max_absolute_error", "mean_absolute_error",
+                "mean_absolute_percentage_error", "mean_relative_error", "mape_samples",
+                "relative_error_samples",
             ]
         )
-        for (quantity, time, step, count, rmse, maximum, mean, mape, relative,
+        for (quantity, time, step, count, rmse, nrmse, maximum, mean, mape, relative,
              mape_count, relative_count) in summary_rows:
             writer.writerow(
                 [
-                    quantity, time, step, count, format_metric(rmse), format_metric(maximum),
-                    format_metric(mean), format_metric(mape), format_metric(relative),
-                    mape_count, relative_count,
+                    quantity, time, step, count, format_metric(rmse), format_metric(nrmse),
+                    format_metric(maximum), format_metric(mean), format_metric(mape),
+                    format_metric(relative), mape_count, relative_count,
                 ]
             )
 

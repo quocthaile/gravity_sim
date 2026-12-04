@@ -35,12 +35,6 @@ size_t gridNodeCount = 0;
 size_t gridIndexCount = 0;
 size_t objectStateCapacity = 0;
 
-// Mass aggregation
-float CEll_SIZE = gridSize / gridDivisions;
-float worldMin = -gridSize / 2.0f;
-float worldMax = gridSize / 2.0f;
-GLuint objectCellID = 0;
-
 // numerical error
 double dt = 1.0 / 96.0;
 

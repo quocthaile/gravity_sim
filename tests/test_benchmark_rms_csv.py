@@ -27,6 +27,7 @@ class BenchmarkRmsCsvTest(unittest.TestCase):
                 sample = samples[(0.0, 0, 0)]
                 self.assertEqual(sample.velocity.x, 3)
                 self.assertEqual(sample.gravity_force.z, 11)
+                self.assertEqual(sample.rms_radius, 2.5 if extra else None)
 
     def test_rejects_nonfinite_rms(self):
         with tempfile.TemporaryDirectory() as directory:
