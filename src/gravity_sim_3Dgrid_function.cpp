@@ -1686,12 +1686,15 @@ void RunBarnesHutStateTransition(GLuint barnesHutShaderProgram, GLuint collision
         {
             throw std::runtime_error("GPU buffers are unavailable for trajectory export");
         }
+        const double rmsRadius = CalculateRmsRadius(
+            objectCount, [&](size_t i) { return glm::vec3(state[i].position); },
+            [&](size_t i) { return physical[i].massDensity.x; });
         for (size_t i = 0; i < objectCount; ++i)
         {
             trajectory->WriteObject(simulationStep, timeStep, i, glm::vec3(state[i].position),
                                     glm::vec3(state[i].velocity),
                                     glm::vec3(acceleration[i].acceleration),
-                                    physical[i].massDensity.x);
+                                    physical[i].massDensity.x, rmsRadius);
         }
         trajectory->FinishStep();
     }

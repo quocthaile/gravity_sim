@@ -4,7 +4,7 @@ import sys
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import DefaultDict, Dict, Tuple
+from typing import Callable, DefaultDict, Dict, List, Optional, Tuple, Union
 
 
 @dataclass
@@ -14,8 +14,38 @@ class Position:
     z: float
 
 
+@dataclass
+class Sample:
+    position: Position
+    velocity: Optional[Position] = None
+    acceleration: Optional[Position] = None
+    gravity_force: Optional[Position] = None
+
+
+@dataclass
+class ErrorSample:
+    dx: float
+    dy: float
+    dz: float
+    error: float
+    squared_error: float
+    mape: float
+    relative_error: float
+
+
 Key = Tuple[float, int, int]
 # Key = {timeIndex, step, objectIndex}
+SummaryRow = Tuple[str, str, Union[int, str], int, float, float, float, float, float, int, int]
+TRAJECTORY_HEADER = [
+    "time", "step", "object_id", "px", "py", "pz", "vx", "vy", "vz",
+    "ax", "ay", "az", "fx", "fy", "fz",
+]
+QUANTITY_SELECTORS: Dict[str, Callable[[Sample], Optional[Position]]] = {
+    "position": lambda sample: sample.position,
+    "acceleration": lambda sample: sample.acceleration,
+    "gravity_force": lambda sample: sample.gravity_force,
+    "velocity": lambda sample: sample.velocity,
+}
 
 
 def format_float(value: float) -> str:
@@ -26,7 +56,11 @@ def format_float(value: float) -> str:
     return f"{value:.10f}"
 
 
-def read_csv(filename: Path, positions: Dict[Key, Position]) -> bool:
+def format_metric(value: float) -> str:
+    return f"{value:.17g}"
+
+
+def read_csv(filename: Path, samples: Dict[Key, Sample]) -> bool:
     try:
         file = filename.open("r", encoding="utf-8", newline="")
     except OSError:
@@ -35,14 +69,22 @@ def read_csv(filename: Path, positions: Dict[Key, Position]) -> bool:
 
     with file:
         reader = csv.reader(file)
-        next(reader, None)
+        header = next(reader, None)
+        if header is None or len(header) not in (6, 15, 16):
+            print(f"Invalid CSV header: {filename}", file=sys.stderr)
+            return False
+        if len(header) in (15, 16) and header not in (
+            TRAJECTORY_HEADER, TRAJECTORY_HEADER + ["rms_radius"]
+        ):
+            print(f"Invalid trajectory CSV header: {filename}", file=sys.stderr)
+            return False
 
         for row in reader:
             if not row or all(cell == "" for cell in row):
                 continue
 
             line = ",".join(row)
-            if len(row) not in (6, 15):
+            if len(row) != len(header):
                 print(f"Invalid CSV line: {line}", file=sys.stderr)
                 return False
 
@@ -50,28 +92,197 @@ def read_csv(filename: Path, positions: Dict[Key, Position]) -> bool:
                 time_index = float(row[0])
                 step = int(row[1])
                 object_index = int(row[2])
-                position = Position(float(row[3]), float(row[4]), float(row[5]))
+                values = [float(value) for value in row[3:]]
+                if not math.isfinite(time_index) or not all(math.isfinite(value) for value in values):
+                    raise ValueError("Non-finite CSV value")
+                position = Position(*values[0:3])
+                sample = Sample(position)
+                if len(row) in (15, 16):
+                    sample.velocity = Position(*values[3:6])
+                    sample.acceleration = Position(*values[6:9])
+                    sample.gravity_force = Position(*values[9:12])
             except ValueError:
                 print(f"Invalid CSV line: {line}", file=sys.stderr)
                 return False
 
             key = (time_index, step, object_index)
 
-            if key in positions:
+            if key in samples:
                 print(
                     f"Duplicate timeIndex, step, objectIndex: {time_index}, {step}, {object_index}",
                     file=sys.stderr,
                 )
                 return False
 
-            positions[key] = position
+            samples[key] = sample
 
     return True
 
 
+def calculate_relative_error(error: float, reference_norm: float) -> float:
+    return error / reference_norm if reference_norm > 0.0 else math.nan
+
+
+def calculate_absolute_percentage_error(
+    relative_error: float, reference_norm: float, error: float, quantity: str
+) -> float:
+    if reference_norm > 0.0 and (quantity != "position" or reference_norm >= error):
+        return relative_error * 100.0
+    return math.nan
+
+
+def calculate_error(reference: Position, candidate: Position, quantity: str) -> ErrorSample:
+    dx = reference.x - candidate.x
+    dy = reference.y - candidate.y
+    dz = reference.z - candidate.z
+    squared_error = dx * dx + dy * dy + dz * dz
+    error = math.sqrt(squared_error)
+    reference_norm = math.sqrt(
+        reference.x * reference.x + reference.y * reference.y + reference.z * reference.z
+    )
+    relative_error = calculate_relative_error(error, reference_norm)
+    mape = calculate_absolute_percentage_error(relative_error, reference_norm, error, quantity)
+    return ErrorSample(dx, dy, dz, error, squared_error, mape, relative_error)
+
+
+def calculate_rmse(errors: List[ErrorSample]) -> float:
+    return math.sqrt(sum(sample.squared_error for sample in errors) / len(errors))
+
+
+def calculate_max_absolute_error(errors: List[ErrorSample]) -> float:
+    return max(sample.error for sample in errors)
+
+
+def calculate_mean_absolute_error(errors: List[ErrorSample]) -> float:
+    return sum(sample.error for sample in errors) / len(errors)
+
+
+def calculate_mean_absolute_percentage_error(percentages: List[float]) -> float:
+    return sum(percentages) / len(percentages) if percentages else math.nan
+
+
+def calculate_mean_relative_error(relative_errors: List[float]) -> float:
+    return sum(relative_errors) / len(relative_errors) if relative_errors else math.nan
+
+
+def summarize(errors: List[ErrorSample]) -> Tuple[float, float, float, float, float, int, int]:
+    percentages = [sample.mape for sample in errors if not math.isnan(sample.mape)]
+    relative_errors = [
+        sample.relative_error for sample in errors if not math.isnan(sample.relative_error)
+    ]
+    return (
+        calculate_rmse(errors),
+        calculate_max_absolute_error(errors),
+        calculate_mean_absolute_error(errors),
+        calculate_mean_absolute_percentage_error(percentages),
+        calculate_mean_relative_error(relative_errors),
+        len(percentages),
+        len(relative_errors),
+    )
+
+
+def write_quantity_results(
+    numerical_error_dir: Path,
+    baseline: Dict[Key, Sample],
+    optimized: Dict[Key, Sample],
+    quantity: str,
+    select_quantity: Callable[[Sample], Optional[Position]],
+) -> List[SummaryRow]:
+    by_time: DefaultDict[Tuple[float, int], List[ErrorSample]] = defaultdict(list)
+    rows: List[Tuple[Key, ErrorSample]] = []
+    for key, reference in sorted(baseline.items()):
+        reference_value = select_quantity(reference)
+        candidate_value = select_quantity(optimized[key])
+        if reference_value is None or candidate_value is None:
+            raise ValueError(f"Missing {quantity} data at {key}")
+        error = calculate_error(reference_value, candidate_value, quantity)
+        rows.append((key, error))
+        by_time[(key[0], key[1])].append(error)
+
+    time_stats = {key: summarize(errors) for key, errors in by_time.items()}
+    header = (
+        "time,step,object_id,dx,dy,dz,error,mape,relative_error,"
+        "rmse,max_absolute_error,mean_absolute_error,mean_absolute_percentage_error"
+    )
+    with (numerical_error_dir / f"{quantity}_error.csv").open(
+        "w", encoding="utf-8", newline=""
+    ) as out:
+        out.write(header + "\n")
+        if quantity == "position":
+            print("time,step,object_id,dx,dy,dz,error,mape")
+        for key, sample in rows:
+            format_value = format_float if quantity == "position" else format_metric
+            original_line = (
+                f"{format_value(key[0])},{key[1]},{key[2]},"
+                f"{format_value(sample.dx)},{format_value(sample.dy)},{format_value(sample.dz)},"
+                f"{format_value(sample.error)},{format_value(sample.mape)}"
+            )
+            stats = time_stats[(key[0], key[1])]
+            out.write(
+                original_line + "," + format_metric(sample.relative_error) + ","
+                + ",".join(format_metric(value) for value in stats[:4]) + "\n"
+            )
+            if quantity == "position":
+                print(original_line)
+
+    summary_rows: List[SummaryRow] = []
+    if quantity == "position":
+        print("RMSE tai tung moc thoi gian:")
+    for (time_index, step), stats in sorted(time_stats.items()):
+        summary_rows.append(
+            (quantity, format_metric(time_index), step, len(by_time[(time_index, step)]), *stats)
+        )
+        if quantity == "position":
+            print(
+                f"timeIndex = {format_float(time_index)}, step = {step}, RMSE = {format_float(stats[0])}"
+            )
+    overall = summarize([error for _, error in rows])
+    summary_rows.append((quantity, "all", "all", len(rows), *overall))
+    if quantity == "position":
+        print(f"\nSo mau da so sanh: {len(rows)}")
+        print(f"RMSE tong the = {format_float(overall[0])}")
+    return summary_rows
+
+
+def write_results(
+    numerical_error_dir: Path,
+    baseline: Dict[Key, Sample],
+    optimized: Dict[Key, Sample],
+    quantities: Tuple[str, ...],
+) -> None:
+    summary_rows = []
+    for quantity in quantities:
+        summary_rows.extend(
+            write_quantity_results(
+                numerical_error_dir, baseline, optimized, quantity, QUANTITY_SELECTORS[quantity]
+            )
+        )
+
+    with (numerical_error_dir / "summary_error.csv").open(
+        "w", encoding="utf-8", newline=""
+    ) as out:
+        writer = csv.writer(out)
+        writer.writerow(
+            [
+                "quantity", "time", "step", "samples", "rmse", "max_absolute_error",
+                "mean_absolute_error", "mean_absolute_percentage_error", "mean_relative_error",
+                "mape_samples", "relative_error_samples",
+            ]
+        )
+        for (quantity, time, step, count, rmse, maximum, mean, mape, relative,
+             mape_count, relative_count) in summary_rows:
+            writer.writerow(
+                [
+                    quantity, time, step, count, format_metric(rmse), format_metric(maximum),
+                    format_metric(mean), format_metric(mape), format_metric(relative),
+                    mape_count, relative_count,
+                ]
+            )
+
+
 def main() -> int:
-    baseline: Dict[Key, Position] = {}
-    optimized: Dict[Key, Position] = {}
+    baseline: Dict[Key, Sample] = {}
+    optimized: Dict[Key, Sample] = {}
 
     base_dir = Path(__file__).resolve().parent.parent
     numerical_error_dir = base_dir / "numerical_error"
@@ -95,76 +306,27 @@ def main() -> int:
         print("Different number of samples", file=sys.stderr)
         return 1
 
-    output_path = numerical_error_dir / "position_error.csv"
-    try:
-        out = output_path.open("w", encoding="utf-8", newline="")
-    except OSError:
-        print("Cannot create output file.", file=sys.stderr)
-        return 1
-
-    with out:
-        out.write("time,step,object_id,dx,dy,dz,error,mape\n")
-        error_by_time: DefaultDict[Tuple[float, int], Tuple[float, int]] = defaultdict(
-            lambda: (0.0, 0)
-        )
-        total_squared_error = 0.0
-        total_objects = 0
-
-        print("time,step,object_id,dx,dy,dz,error,mape")
-
-        for key, reference in sorted(baseline.items(), key=lambda item: item[0]):
-            candidate = optimized.get(key)
-
-            if candidate is None:
-                print(
-                    f"Lack optimized data at timeIndex={key[0]}, step={key[1]}, objectIndex={key[2]}",
-                    file=sys.stderr,
-                )
-                return 1
-
-            dx = reference.x - candidate.x
-            dy = reference.y - candidate.y
-            dz = reference.z - candidate.z
-
-            squared_error = dx * dx + dy * dy + dz * dz
-
-            dist = abs(math.sqrt(squared_error))
-            reference_norm = math.sqrt(
-                reference.x * reference.x + reference.y * reference.y + reference.z * reference.z
-            )
-            if reference_norm == 0.0:
-                if dist == 0.0:
-                    mape = math.nan
-                else:
-                    mape = math.inf
-            else:
-                mape = (dist / reference_norm) * 100.0
-
-            line = (
-                f"{format_float(key[0])},{key[1]},{key[2]},"
-                f"{format_float(dx)},{format_float(dy)},{format_float(dz)},"
-                f"{format_float(dist)},{format_float(mape)}"
-            )
-            out.write(f"{line}\n")
-            print(line)
-
-            total_squared_error += squared_error
-            total_objects += 1
-
-            sum_squared_error, count = error_by_time[(key[0], key[1])]
-            error_by_time[(key[0], key[1])] = (sum_squared_error + squared_error, count + 1)
-
-        print("RMSE tai tung moc thoi gian:")
-
-        for (time_index, step), (sum_squared_error, count) in sorted(error_by_time.items()):
-            rmse = math.sqrt(sum_squared_error / count)
+    for key in baseline:
+        if key not in optimized:
             print(
-                f"timeIndex = {format_float(time_index)}, step = {step}, RMSE = {format_float(rmse)}"
+                f"Lack optimized data at timeIndex={key[0]}, step={key[1]}, objectIndex={key[2]}",
+                file=sys.stderr,
             )
+            return 1
 
-        global_rmse = math.sqrt(total_squared_error / total_objects)
-        print(f"\nSo mau da so sanh: {total_objects}")
-        print(f"RMSE tong the = {format_float(global_rmse)}")
+    baseline_full = next(iter(baseline.values())).velocity is not None
+    optimized_full = next(iter(optimized.values())).velocity is not None
+    if baseline_full != optimized_full:
+        print("Baseline and optimized CSV formats differ.", file=sys.stderr)
+        return 1
+    quantities = tuple(QUANTITY_SELECTORS) if baseline_full else ("position",)
+    if not baseline_full:
+        print("Position-only CSV: other quantities cannot be compared.", file=sys.stderr)
+    try:
+        write_results(numerical_error_dir, baseline, optimized, quantities)
+    except (OSError, ValueError) as error:
+        print(f"Cannot write benchmark results: {error}", file=sys.stderr)
+        return 1
 
     return 0
 

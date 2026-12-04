@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cerrno>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <iostream>
@@ -8,6 +9,47 @@
 #include <string>
 
 #include <glm/glm.hpp>
+
+template <typename PositionAt, typename MassAt>
+double CalculateRmsRadius(std::size_t count, PositionAt positionAt, MassAt massAt)
+{
+    if (count == 0)
+    {
+        throw std::invalid_argument("Cannot calculate RMS radius without objects");
+    }
+
+    glm::dvec3 weightedPosition(0.0);
+    double totalMass = 0.0;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        const double mass = massAt(i);
+        const glm::dvec3 position(positionAt(i));
+        if (!std::isfinite(mass) || mass < 0.0 || !std::isfinite(position.x) ||
+            !std::isfinite(position.y) || !std::isfinite(position.z))
+        {
+            throw std::runtime_error("Invalid object mass or position for RMS radius");
+        }
+        totalMass += mass;
+        weightedPosition += mass * position;
+    }
+    if (!std::isfinite(totalMass) || totalMass <= 0.0)
+    {
+        throw std::runtime_error("Total mass must be positive for RMS radius");
+    }
+    const glm::dvec3 center = weightedPosition / totalMass;
+    double sumSquaredDistance = 0.0;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        const glm::dvec3 difference = glm::dvec3(positionAt(i)) - center;
+        sumSquaredDistance += glm::dot(difference, difference);
+    }
+    const double result = std::sqrt(sumSquaredDistance / static_cast<double>(count));
+    if (!std::isfinite(result))
+    {
+        throw std::runtime_error("Non-finite RMS radius");
+    }
+    return result;
+}
 
 class TrajectoryCsv
 {
@@ -29,7 +71,7 @@ class TrajectoryCsv
                 throw std::runtime_error("Cannot create CSV: " + path_);
             }
         }
-        if (std::fputs("time,step,object_id,px,py,pz,vx,vy,vz,ax,ay,az,fx,fy,fz\n",
+        if (std::fputs("time,step,object_id,px,py,pz,vx,vy,vz,ax,ay,az,fx,fy,fz,rms_radius\n",
                        file_) == EOF)
         {
             std::fclose(file_);
@@ -52,11 +94,11 @@ class TrajectoryCsv
 
     void WriteObject(std::size_t step, double dt, std::size_t objectId,
                      const glm::vec3 &position, const glm::vec3 &velocity,
-                     const glm::vec3 &acceleration, float mass)
+                     const glm::vec3 &acceleration, float mass, double rmsRadius)
     {
         if (std::fprintf(file_,
                          "%.10g,%zu,%zu,%.10g,%.10g,%.10g,%.10g,%.10g,%.10g,"
-                         "%.10g,%.10g,%.10g,%.10g,%.10g,%.10g\n",
+                         "%.10g,%.10g,%.10g,%.10g,%.10g,%.10g,%.10g\n",
                          static_cast<double>(step) * dt, step, objectId,
                          static_cast<double>(position.x), static_cast<double>(position.y),
                          static_cast<double>(position.z), static_cast<double>(velocity.x),
@@ -64,7 +106,7 @@ class TrajectoryCsv
                          static_cast<double>(acceleration.x), static_cast<double>(acceleration.y),
                          static_cast<double>(acceleration.z), static_cast<double>(mass) * acceleration.x,
                          static_cast<double>(mass) * acceleration.y,
-                         static_cast<double>(mass) * acceleration.z) < 0)
+                         static_cast<double>(mass) * acceleration.z, rmsRadius) < 0)
         {
             throw std::runtime_error("Error writing CSV: " + path_);
         }

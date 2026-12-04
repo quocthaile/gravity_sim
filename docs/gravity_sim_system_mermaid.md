@@ -125,6 +125,14 @@ Mỗi bước không pause ghi một dòng cho mỗi object theo header `time,st
 
 So sánh một cặp file được chọn bằng `python src/benchmark.py numerical_error/baseline_positions_1.csv numerical_error/optimized_positions_1.csv`.
 
+Trong `benchmark.py`, cột `mape` là sai số vị trí tương đối theo vector: `100 * error / ||p_baseline||`, chỉ tính khi `||p_baseline|| > 0` và `||p_baseline|| >= error`. Các trường hợp còn lại ghi `nan`; chúng vẫn được tính trong RMSE.
+
+Với hai file CSV đủ 15 cột, benchmark ghi năm file vào `numerical_error/`: `position_error.csv`, `acceleration_error.csv`, `gravity_force_error.csv`, `velocity_error.csv` và `summary_error.csv`. Bốn file đầu giữ sai số từng object (`dx,dy,dz,error,mape`), bổ sung `relative_error` và các chỉ số tổng hợp theo cùng `time,step`: `rmse`, `max_absolute_error`, `mean_absolute_error`, `mean_absolute_percentage_error`. Những chỉ số theo thời điểm được lặp lại trên mỗi dòng object thuộc thời điểm đó. Các cột vị trí cũ và RMSE in trên terminal giữ nguyên.
+
+Với mỗi đại lượng vector, `error = ||baseline - optimized||`, RMSE là căn trung bình bình phương `error`, max và mean absolute error là giá trị lớn nhất và trung bình của `error`. `relative_error = error / ||baseline||`, không nhân 100; nếu `||baseline|| = 0`, ghi `nan`. Với gia tốc, lực và vận tốc, `mape = 100 * relative_error` cho mọi mẫu có `||baseline|| > 0`; riêng vị trí giữ ngưỡng đã nêu ở trên. MAPE là trung bình các giá trị `mape` hợp lệ, không bao gồm `nan`; không áp dụng ngưỡng gần 0 nên các giá trị tham chiếu rất nhỏ có thể tạo sai số tương đối lớn.
+
+`summary_error.csv` chứa các chỉ số theo từng đại lượng và thời điểm, thêm một dòng `time=all,step=all` cho toàn bộ mẫu của mỗi đại lượng. `mean_relative_error` là trung bình các `relative_error` hợp lệ; `samples`, `mape_samples` và `relative_error_samples` cho biết số mẫu tổng và số mẫu hợp lệ. Nếu không có mẫu hợp lệ, giá trị trung bình tương ứng là `nan`. Các giá trị `nan` hoặc vô cực trong dữ liệu đầu vào bị từ chối. File 6 cột cũ chỉ có vị trí: benchmark cảnh báo và chỉ ghi `position_error.csv` cùng `summary_error.csv`; các file đại lượng khác từ lần chạy trước không bị xóa.
+
 ## 4. Các shader kết nối với nhau qua dữ liệu
 
 Compute shader không gọi shader khác như gọi hàm C++. CPU chọn program bằng `glUseProgram()`, đặt uniforms và gọi `glDispatchCompute()`. Các pass truyền dữ liệu qua SSBO; graphics vertex/fragment kết nối trong một linked graphics program.
@@ -654,9 +662,9 @@ flowchart LR
     B["main baseline"] --> CPU["Direct N-body CPU<br/>update từng Object, CPU grid"]
     CPU --> BG["Graphics shader nhúng<br/>draw từng VAO/VBO"]
     CPU --> BC["baseline_positions_&lt;n&gt;.csv"]
-    BC --> ERR["main numerical_error<br/>ReadCSV, ghép Key, tính sai số"]
+    BC --> ERR["benchmark.py<br/>read_csv, ghép Key, tính sai số"]
     OPT["optimized_positions_&lt;n&gt;.csv"] --> ERR
-    ERR --> OUT["position_error.csv<br/>dx,dy,dz,error,mape; RMSE trên stdout"]
+    ERR --> OUT["position, acceleration, gravity_force, velocity error CSV<br/>summary_error.csv; RMSE vị trí trên stdout"]
 ```
 
 Validation kiểm tra state transition/ping-pong, pause/resume, initializing/launch, zero objects, overlap, append/resize, layout/binding và rendering instanced từ GPU state. Tài liệu này chỉ kiểm kê đường kiểm tra trong source, không ghi nhận một lần chạy test GPU mới.

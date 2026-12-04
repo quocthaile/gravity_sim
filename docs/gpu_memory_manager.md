@@ -102,9 +102,16 @@ CPU `Object` data initializes GPU state and handles lifecycle/control events. Th
 New objects are materialized by `objectGpuState` in their new slots. Parameter/control changes are detected and written only for the affected object by `SynchronizeObjectGpuProperties`. Position changes while the newest object is initializing use `UploadInitializingObjectState` for that one slot in both state buffers. `GpuBuffer::Upload` remains available for initialization uploads such as `BaseGrid`.
 
 After materialization, CPU `Object::position` and `Object::velocity` are not continuously updated
-from or used instead of GPU runtime state. The optional trajectory CSV reads `CurrentState` through
-its mapped buffer after a completion checkpoint: one initial sample and one sample every 96
-simulation transitions, not a full readback on each frame.
+from or used instead of GPU runtime state. During the first 10 seconds of simulation, the trajectory
+CSV reads `CurrentState` through its mapped buffer after a completion checkpoint on each unpaused
+simulation step. The baseline writes the corresponding pre-integration CPU state.
+
+Both trajectory CSVs include `rms_radius`, repeated for every object in a step. It is the
+unweighted RMS distance from the system's mass-weighted center of mass:
+`center = sum(m_i * position_i) / sum(m_i)` and
+`rms_radius = sqrt(sum(|position_i - center|^2) / N)`. It uses the same position units as the
+CSV, includes all recorded objects, and is distinct from the benchmark's RMSE. The total mass
+must be positive and all masses and positions must be finite.
 
 ## Synchronization and resizing
 

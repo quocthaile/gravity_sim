@@ -454,12 +454,15 @@ int main() try
                     }
                 }
             }
-            if (simulationStep < numSteps)
+            if (simulationStep < numSteps && !objs.empty())
             {
+                const double rmsRadius = CalculateRmsRadius(
+                    objs.size(), [&](size_t i) { return objs[i].position; },
+                    [&](size_t i) { return objs[i].mass; });
                 for (size_t i = 0; i < objs.size(); ++i)
                 {
                     trajectory.WriteObject(simulationStep, dt, i, objs[i].position, objs[i].velocity,
-                                           accelerations[i], objs[i].mass);
+                                           accelerations[i], objs[i].mass, rmsRadius);
                 }
                 trajectory.FinishStep();
             }
