@@ -1,8 +1,10 @@
 import csv
 import math
+import re
 import sys
 from collections import defaultdict
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Callable, DefaultDict, Dict, List, Optional, Tuple, Union
 
@@ -314,25 +316,69 @@ def get_baseline_rms_radius(baseline: Dict[Key, Sample]) -> float:
     return baseline_rms_radius
 
 
+def find_latest_input_pair(numerical_error_dir: Path) -> Tuple[Path, Path]:
+    numbered_files: Dict[str, Dict[int, Path]] = {
+        "baseline_accuracy": {},
+        "optimized_accuracy": {},
+    }
+    for prefix, files in numbered_files.items():
+        pattern = re.compile(rf"{re.escape(prefix)}_(\d+)\.csv")
+        for path in numerical_error_dir.glob(f"{prefix}_*.csv"):
+            match = pattern.fullmatch(path.name)
+            if match:
+                files[int(match.group(1))] = path
+
+    shared_numbers = (
+        numbered_files["baseline_accuracy"].keys()
+        & numbered_files["optimized_accuracy"].keys()
+    )
+    if not shared_numbers:
+        raise FileNotFoundError(
+            "No matching baseline_accuracy_<number>.csv and "
+            f"optimized_accuracy_<number>.csv files found in {numerical_error_dir}"
+        )
+
+    number = max(shared_numbers)
+    return (
+        numbered_files["baseline_accuracy"][number],
+        numbered_files["optimized_accuracy"][number],
+    )
+
+
+def create_run_directory(numerical_error_dir: Path) -> Path:
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
+    base_name = f"run_{timestamp}"
+    suffix = 0
+    while True:
+        directory_name = base_name if suffix == 0 else f"{base_name}_{suffix}"
+        run_dir = numerical_error_dir / directory_name
+        try:
+            run_dir.mkdir(parents=True, exist_ok=False)
+            return run_dir
+        except FileExistsError:
+            suffix += 1
+
+
 def write_results(
     numerical_error_dir: Path,
     baseline: Dict[Key, Sample],
     optimized: Dict[Key, Sample],
     quantities: Tuple[str, ...],
-) -> None:
+) -> Path:
     baseline_rms_radius = (
         get_baseline_rms_radius(baseline) if "position" in quantities else None
     )
+    run_dir = create_run_directory(numerical_error_dir)
     summary_rows = []
     for quantity in quantities:
         summary_rows.extend(
             write_quantity_results(
-                numerical_error_dir, baseline, optimized, quantity,
+                run_dir, baseline, optimized, quantity,
                 QUANTITY_SELECTORS[quantity], baseline_rms_radius,
             )
         )
 
-    with (numerical_error_dir / "summary_error.csv").open(
+    with (run_dir / "summary_error.csv").open(
         "w", encoding="utf-8", newline=""
     ) as out:
         writer = csv.writer(out)
@@ -353,6 +399,7 @@ def write_results(
                     format_metric(relative), mape_count, relative_count,
                 ]
             )
+    return run_dir
 
 
 def main() -> int:
@@ -361,12 +408,16 @@ def main() -> int:
 
     base_dir = Path(__file__).resolve().parent.parent
     numerical_error_dir = base_dir / "numerical_error"
-    baseline_path = numerical_error_dir / "baseline_positions.csv"
-    optimized_path = numerical_error_dir / "optimized_positions.csv"
-    if len(sys.argv) == 3:
+    if len(sys.argv) == 1:
+        try:
+            baseline_path, optimized_path = find_latest_input_pair(numerical_error_dir)
+        except FileNotFoundError as error:
+            print(error, file=sys.stderr)
+            return 1
+    elif len(sys.argv) == 3:
         baseline_path = Path(sys.argv[1])
         optimized_path = Path(sys.argv[2])
-    elif len(sys.argv) != 1:
+    else:
         print("Usage: benchmark.py [baseline.csv optimized.csv]", file=sys.stderr)
         return 1
 
@@ -398,7 +449,8 @@ def main() -> int:
     if not baseline_full:
         print("Position-only CSV: other quantities cannot be compared.", file=sys.stderr)
     try:
-        write_results(numerical_error_dir, baseline, optimized, quantities)
+        run_dir = write_results(numerical_error_dir, baseline, optimized, quantities)
+        print(f"Benchmark results saved to: {run_dir}")
     except (OSError, ValueError) as error:
         print(f"Cannot write benchmark results: {error}", file=sys.stderr)
         return 1

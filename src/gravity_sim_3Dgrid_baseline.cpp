@@ -1,3 +1,4 @@
+#include "trajectory_csv.hpp"
 #include <GL/glew.h>
 #include <GLFW/glfw3.h>
 #include <chrono>
@@ -11,7 +12,6 @@
 #include <sstream>
 #include <stdexcept>
 #include <vector>
-#include "trajectory_csv.hpp"
 
 namespace
 {
@@ -287,12 +287,13 @@ static std::vector<Object> LoadObjectsFromInputFile(const std::string &objectFil
         throw std::runtime_error("Object input file contains no object rows: " + objectFilePath);
     }
 
-    std::cout << "Loaded " << loadedObjects.size() << " objects from input file: "
-              << objectFilePath << std::endl;
+    std::cout << "Loaded " << loadedObjects.size() << " objects from input file: " << objectFilePath
+              << std::endl;
     return loadedObjects;
 }
 
-int main() try
+int main()
+try
 {
     GLFWwindow *window = StartGLU();
     GLuint shaderProgram = CreateShaderProgram(vertexShaderSource, fragmentShaderSource);
@@ -361,7 +362,7 @@ int main() try
     constexpr double measurementDuration = 10.0;
     const auto numSteps = static_cast<std::size_t>(measurementDuration / dt);
     std::size_t simulationStep = 0;
-    TrajectoryCsv trajectory("baseline_positions");
+    TrajectoryCsv trajectory("baseline_accuracy");
     int numofFrames = 0;
     while (!glfwWindowShouldClose(window) && running == true)
     {
@@ -454,20 +455,21 @@ int main() try
                     }
                 }
             }
-            if (simulationStep < numSteps && !objs.empty())
+            if (simulationStep <= numSteps && !objs.empty())
             {
                 const double rmsRadius = CalculateRmsRadius(
                     objs.size(), [&](size_t i) { return objs[i].position; },
                     [&](size_t i) { return objs[i].mass; });
                 for (size_t i = 0; i < objs.size(); ++i)
                 {
-                    trajectory.WriteObject(simulationStep, dt, i, objs[i].position, objs[i].velocity,
-                                           accelerations[i], objs[i].mass, rmsRadius);
+                    trajectory.WriteObject(simulationStep, dt, i, objs[i].position,
+                                           objs[i].velocity, accelerations[i], objs[i].mass,
+                                           rmsRadius);
                 }
                 trajectory.FinishStep();
             }
         }
-        for (size_t i = 0; i < objs.size(); ++i)
+        for (size_t i = 0; i < objectCount; ++i)
         {
             auto &obj = objs[i];
             glUniform4f(objectColorLoc, obj.color.r, obj.color.g, obj.color.b, obj.color.a);
@@ -483,6 +485,8 @@ int main() try
                 obj.velocity = nextVelocities[i];
                 obj.UpdatePos(dt);
             }
+
+            
             glm::mat4 model = glm::mat4(1.0f);
             model = glm::translate(model, obj.position);
             glUniformMatrix4fv(modelLoc, 1, GL_FALSE, glm::value_ptr(model));

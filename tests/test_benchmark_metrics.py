@@ -32,8 +32,23 @@ class BenchmarkMetricsTest(unittest.TestCase):
             text=True,
         )
 
+    def run_benchmark_auto(self):
+        return subprocess.run(
+            [sys.executable, str(self.script)],
+            capture_output=True,
+            text=True,
+        )
+
+    def result_directories(self):
+        return sorted(self.output.glob("run_*"))
+
+    def latest_result_directory(self):
+        directories = self.result_directories()
+        self.assertTrue(directories)
+        return directories[-1]
+
     def read_rows(self, name):
-        with (self.output / name).open(encoding="utf-8", newline="") as file:
+        with (self.latest_result_directory() / name).open(encoding="utf-8", newline="") as file:
             return list(csv.DictReader(file))
 
     def test_all_quantities_and_time_summaries(self):
@@ -53,11 +68,12 @@ class BenchmarkMetricsTest(unittest.TestCase):
         )
         result = self.run_benchmark()
         self.assertEqual(result.returncode, 0, result.stderr)
+        result_dir = self.latest_result_directory()
         expected_files = {
             "position_error.csv", "acceleration_error.csv", "gravity_force_error.csv",
             "velocity_error.csv", "summary_error.csv",
         }
-        self.assertEqual({path.name for path in self.output.glob("*_error.csv")}, expected_files)
+        self.assertEqual({path.name for path in result_dir.glob("*.csv")}, expected_files)
 
         acceleration = self.read_rows("acceleration_error.csv")
         self.assertEqual([float(row["error"]) for row in acceleration], [4, 2, 0])
@@ -107,7 +123,7 @@ class BenchmarkMetricsTest(unittest.TestCase):
         result = self.run_benchmark()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("formats differ", result.stderr)
-        self.assertFalse((self.output / "position_error.csv").exists())
+        self.assertFalse(self.result_directories())
 
     def test_position_only_requires_rms_radius_for_nrmse(self):
         header = "time,step,object_id,x,y,z\n"
@@ -121,7 +137,7 @@ class BenchmarkMetricsTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("other quantities cannot be compared", result.stderr)
         self.assertIn("must include rms_radius", result.stderr)
-        self.assertFalse((self.output / "position_error.csv").exists())
+        self.assertFalse(self.result_directories())
 
     def test_mismatched_keys_are_rejected_before_outputs_are_written(self):
         self.baseline.write_text(
@@ -133,7 +149,7 @@ class BenchmarkMetricsTest(unittest.TestCase):
         result = self.run_benchmark()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Lack optimized data", result.stderr)
-        self.assertFalse((self.output / "position_error.csv").exists())
+        self.assertFalse(self.result_directories())
 
     def test_reordered_trajectory_header_is_rejected(self):
         self.baseline.write_text(HEADER.replace("vx,vy,vz", "ax,ay,az", 1), encoding="utf-8")
@@ -141,6 +157,7 @@ class BenchmarkMetricsTest(unittest.TestCase):
         result = self.run_benchmark()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Invalid trajectory CSV header", result.stderr)
+        self.assertFalse(self.result_directories())
 
     def test_non_finite_input_is_rejected(self):
         self.baseline.write_text(
@@ -152,7 +169,44 @@ class BenchmarkMetricsTest(unittest.TestCase):
         result = self.run_benchmark()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Invalid CSV line", result.stderr)
-        self.assertFalse((self.output / "summary_error.csv").exists())
+        self.assertFalse(self.result_directories())
+
+    def test_auto_selects_latest_shared_input_number_and_keeps_run_outputs(self):
+        for number, optimized_x in ((1, 9), (2, 7)):
+            (self.output / f"baseline_accuracy_{number}.csv").write_text(
+                HEADER + "0,0,0,10,0,0,0,0,0,0,0,0,0,0,0,5\n",
+                encoding="utf-8",
+            )
+            (self.output / f"optimized_accuracy_{number}.csv").write_text(
+                HEADER
+                + f"0,0,0,{optimized_x},0,0,0,0,0,0,0,0,0,0,0,5\n",
+                encoding="utf-8",
+            )
+        (self.output / "baseline_accuracy_3.csv").write_text(
+            (self.output / "baseline_accuracy_2.csv").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        (self.output / "optimized_accuracy_4.csv").write_text(
+            (self.output / "optimized_accuracy_1.csv").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+
+        result = self.run_benchmark_auto()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        first_result_dir = self.latest_result_directory()
+        position = self.read_rows("position_error.csv")
+        self.assertEqual(float(position[0]["error"]), 3)
+        self.assertEqual(
+            {path.name for path in first_result_dir.glob("*.csv")},
+            {
+                "position_error.csv", "acceleration_error.csv", "gravity_force_error.csv",
+                "velocity_error.csv", "summary_error.csv",
+            },
+        )
+
+        result = self.run_benchmark_auto()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.result_directories()), 2)
 
 
 if __name__ == "__main__":

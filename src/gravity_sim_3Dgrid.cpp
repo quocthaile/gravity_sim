@@ -92,8 +92,7 @@ int main() try
     constexpr double measurementDuration = 10.0;
     const auto numSteps = static_cast<std::size_t>(measurementDuration / dt);
     std::size_t simulationStep = 0;
-    TrajectoryCsv trajectory("optimized_positions");
-
+    TrajectoryCsv trajectory("optimized_accuracy");
     // Main loop: runs until the window is closed or the simulation is stopped.
     int numofFrames = 0;
     constexpr float barnesHutTheta = 0.5f;
@@ -116,7 +115,7 @@ int main() try
                                     shaderPrograms.collisionCompute,
                                     shaderPrograms.integrateCompute, computeUniformLocations,
                                     objectCount, epsilon, barnesHutTheta, pause, dt,
-                                    simulationStep < numSteps ? &trajectory : nullptr,
+                                    simulationStep <= numSteps ? &trajectory : nullptr,
                                     simulationStep);
         if (!pause)
         {

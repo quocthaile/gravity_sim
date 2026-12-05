@@ -513,6 +513,13 @@ numerical_error/
         └── trajectory_summary.csv
 ```
 
+Riêng `src/benchmark.py`, khi chạy không có tham số, script chọn cặp CSV có số thứ tự chung lớn nhất:
+`baseline_accuracy_<n>.csv` và `optimized_accuracy_<n>.csv`. Có thể truyền hai đường dẫn CSV
+tường minh để so sánh một cặp cụ thể. Mỗi lần so sánh tạo một thư mục `run_.../` riêng trong
+`numerical_error/`. Với CSV quỹ đạo 16 cột, thư mục chứa năm file:
+`position_error.csv`, `velocity_error.csv`, `acceleration_error.csv`,
+`gravity_force_error.csv` và `summary_error.csv`.
+
 Trong đó:
 
 - `run_metadata.json`: lưu cấu hình kiểm thử, số lượng vật thể, kiểu phân bố, random seed, timestep, tổng thời gian, theta và các thông tin cần thiết để tái tạo kết quả.
