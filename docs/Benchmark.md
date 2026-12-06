@@ -42,6 +42,27 @@ Mỗi vật thể phải có các thông tin tương ứng:
 
 Không chỉ dựa vào việc hai chương trình sử dụng cùng random seed. Hãy tạo dữ liệu đầu vào một lần, sau đó cung cấp cùng dữ liệu đó cho cả Direct N-body và Barnes–Hut.
 
+Tạo lại `input/default_objects.csv` từ thư mục gốc repository:
+
+```powershell
+python src\input.py
+python src\input.py --count 30 --seed 123
+```
+
+Lệnh đầu tạo 32 vật thể ngẫu nhiên sau 2 vật thể mặc định (34 vật thể tổng cộng);
+`--count` là số vật thể ngẫu nhiên, nên lệnh thứ hai tạo 32 vật thể tổng cộng.
+Tệp CSV bị ghi đè mỗi lần chạy. Cả baseline và chương trình GPU đọc cùng tệp này.
+
+Generator dùng cùng khoảng phân bố và công thức với `CreateRandomOrbiters` cho bán kính
+trên mặt phẳng XZ 4.000–12.000, độ nghiêng -0,15–0,15, tốc độ tiếp tuyến 120–260,
+và khối lượng 1e20–3e23. Mật độ được chọn ngẫu nhiên đồng đều từ 600–6000 kg/m³,
+khác với giá trị 3344 cố định của C++; hai vật thể mặc định giữ nguyên mật độ.
+Mật độ dùng bộ sinh riêng theo seed để không thay đổi vị trí, vận tốc và khối lượng
+đã sinh với cùng seed. Vận tốc được chọn ngẫu nhiên, không tính từ
+khối lượng trung tâm, nên không đảm bảo quỹ đạo ổn định. Python và C++ không tạo
+cùng dãy số ngẫu nhiên dù cùng seed 123; cần dùng cùng CSV để so sánh. Màu không
+được lưu vì định dạng CSV chỉ chứa vị trí, vận tốc, khối lượng và mật độ.
+
 Khi so sánh kết quả, phải đối chiếu vật thể theo ID, không dựa vào vị trí của vật thể trong mảng.
 
 ### 3.2. Quy mô và phân bố vật thể

@@ -293,7 +293,6 @@ static std::vector<Object> LoadObjectsFromInputFile(const std::string &objectFil
 }
 
 int main()
-try
 {
     GLFWwindow *window = StartGLU();
     GLuint shaderProgram = CreateShaderProgram(vertexShaderSource, fragmentShaderSource);
@@ -318,15 +317,19 @@ try
     //     // Object(glm::vec3(-250, 0, 0), glm::vec3(0, -50, 0), 7.34767309*pow(10, 22), 3344),
     //     Object(glm::vec3(0, 0, 0), glm::vec3(0, 0, 0), 5.97219*pow(10, 24), 5515),
     // };
-    try
-    {
-        objs = LoadObjectsFromInputFile(kObjectInputFilePath);
-    }
-    catch (const std::exception &error)
-    {
-        std::cerr << "Failed to initialize objects from input file: " << error.what() << std::endl;
-        return 1;
-    }
+
+    // try
+    // {
+    //     objs = LoadObjectsFromInputFile(kObjectInputFilePath);
+    // }
+    // catch (const std::exception &error)
+    // {
+    //     std::cerr << "Failed to initialize objects from input file: " << error.what() << std::endl;
+    //     return 1;
+    // }
+
+    objs = CreateObjects({}, 198);
+
     std::cout << "Object list: " << std::endl;
     for (size_t i = 0; i < objs.size(); ++i)
     {
@@ -399,7 +402,7 @@ try
         glUniform4f(objectColorLoc, 1.0f, 1.0f, 1.0f,
                     0.25f); // White color with 50% transparency for the grid
         auto startGridTime = std::chrono::high_resolution_clock::now();
-        gridVertices = CreateGridVertices(10000.0f, 50, objs);
+        gridVertices = CreateGridVertices(100000.0f, 50, objs);
         glBindBuffer(GL_ARRAY_BUFFER, gridVBO);
         glBufferData(GL_ARRAY_BUFFER, gridVertices.size() * sizeof(float), gridVertices.data(),
                      GL_DYNAMIC_DRAW);
@@ -537,13 +540,7 @@ try
     glDeleteProgram(shaderProgram);
     glfwTerminate();
     return 0;
-}
-catch (const std::exception &error)
-{
-    std::cerr << "Simulation failed: " << error.what() << std::endl;
-    return 1;
-}
-
+};
 GLFWwindow *StartGLU()
 {
     if (!glfwInit())

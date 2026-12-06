@@ -58,7 +58,7 @@ def format_float(value: float) -> str:
         return "nan"
     if math.isinf(value):
         return "inf" if value > 0 else "-inf"
-    return f"{value:.10f}"
+    return f"{value:.17g}"
 
 
 def format_metric(value: float) -> str:

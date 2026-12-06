@@ -26,15 +26,17 @@ int main() try
     InitializeGlfwCallbacks(window);
 
     const auto startTime = std::chrono::high_resolution_clock::now();
-    try
-    {
-        objs = LoadObjectsFromInputFile(kObjectInputFilePath);
-    }
-    catch (const std::exception &error)
-    {
-        std::cerr << "Failed to initialize objects from input file: " << error.what() << std::endl;
-        return 1;
-    }
+    // try
+    // {
+    //     objs = LoadObjectsFromInputFile(kObjectInputFilePath);
+    // }
+    // catch (const std::exception &error)
+    // {
+    //     std::cerr << "Failed to initialize objects from input file: " << error.what() << std::endl;
+    //     return 1;
+    // }
+
+    objs = CreateObjects({}, 198);
     std::cout << "Object list: " << std::endl;
     for (size_t i = 0; i < objs.size(); ++i)
     {
@@ -110,7 +112,7 @@ int main() try
         RunObjectStateSync(window, objectCount);
         RunOctreeConstruction(shaderPrograms.boundingBoxCompute, shaderPrograms.octreeBuildCompute,
                               computeUniformLocations, objectCount);
-        RunMassAggregation(shaderPrograms.massAggregationCompute, objectCount);
+        RunMassAggregation(shaderPrograms.massAggregationCompute, objectCount,false);
         RunBarnesHutStateTransition(shaderPrograms.barnesHutCompute,
                                     shaderPrograms.collisionCompute,
                                     shaderPrograms.integrateCompute, computeUniformLocations,
