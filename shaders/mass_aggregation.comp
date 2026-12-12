@@ -4,34 +4,34 @@ layout(local_size_x = 1) in;
 
 struct ObjectState
 {
-    vec4 position;
-    vec4 velocity;
+    dvec4 position;
+    dvec4 velocity;
 };
 
 struct ObjectPhysical
 {
-    vec4 massDensity;
+    dvec4 massDensity;
 };
 
 struct OctreeNode
 {
     uvec4 links;
     uvec4 range;
-    vec4 boundsMinDiameter;
-    vec4 boundsMax;
+    dvec4 boundsMinDiameter;
+    dvec4 boundsMax;
 };
 
 struct GpuMassAggregate
 {
-    vec4 centerMass;
+    dvec4 centerMass;
 };
 
 struct OctreeMetadata
 {
     uvec4 counts;
     uvec4 configuration;
-    vec4 rootBoundsMinDiameter;
-    vec4 rootBoundsMax;
+    dvec4 rootBoundsMinDiameter;
+    dvec4 rootBoundsMax;
 };
 
 layout(std430, binding = 0) readonly buffer CurrentStateBuffer
@@ -122,8 +122,8 @@ void main()
                     return;
                 }
 
-                double mass = double(physical[objectIndex].massDensity.x);
-                vec3 position = objects[objectIndex].position.xyz;
+                double mass = physical[objectIndex].massDensity.x;
+                dvec3 position = objects[objectIndex].position.xyz;
                 if (isnan(mass) || isinf(mass) || any(isnan(position)) || any(isinf(position)))
                 {
                     FailAggregation();
@@ -146,13 +146,13 @@ void main()
 
             for (uint childOffset = 0u; childOffset < childCount; ++childOffset)
             {
-                vec4 childAggregate = aggregates[childIndex + childOffset].centerMass;
+                dvec4 childAggregate = aggregates[childIndex + childOffset].centerMass;
                 if (any(isnan(childAggregate)) || any(isinf(childAggregate)))
                 {
                     FailAggregation();
                     return;
                 }
-                double childMass = double(childAggregate.w);
+                double childMass = childAggregate.w;
                 totalMass += childMass;
                 weightedPosition += dvec3(childAggregate.xyz) * childMass;
             }
@@ -170,7 +170,7 @@ void main()
         {
             centerOfMass = weightedPosition / totalMass;
         }
-        vec4 aggregate = vec4(vec3(centerOfMass), float(totalMass));
+        dvec4 aggregate = dvec4(dvec3(centerOfMass), totalMass);
         if (any(isnan(aggregate)) || any(isinf(aggregate)))
         {
             FailAggregation();

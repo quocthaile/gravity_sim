@@ -4,8 +4,8 @@ layout(location = 0) in vec3 localPosition;
 
 struct ObjectState
 {
-    vec4 position;
-    vec4 velocity;
+    dvec4 position;
+    dvec4 velocity;
 };
 
 layout(std430, binding = 0) readonly buffer CurrentStateBuffer
@@ -14,7 +14,7 @@ layout(std430, binding = 0) readonly buffer CurrentStateBuffer
 };
 layout(std430, binding = 12) readonly buffer ObjectDerivedBuffer
 {
-    vec4 radiusRs[];
+    dvec4 radiusRs[];
 };
 layout(std430, binding = 14) readonly buffer ObjectRenderBuffer
 {

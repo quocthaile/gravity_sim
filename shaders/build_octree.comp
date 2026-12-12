@@ -4,8 +4,8 @@ layout(local_size_x = 1) in;
 
 struct ObjectState
 {
-    vec4 position;
-    vec4 velocity;
+    dvec4 position;
+    dvec4 velocity;
 };
 
 struct ObjectControl
@@ -20,16 +20,16 @@ struct OctreeNode
 {
     uvec4 links;
     uvec4 range;
-    vec4 boundsMinDiameter;
-    vec4 boundsMax;
+    dvec4 boundsMinDiameter;
+    dvec4 boundsMax;
 };
 
 struct OctreeMetadata
 {
     uvec4 counts;
     uvec4 configuration;
-    vec4 rootBoundsMinDiameter;
-    vec4 rootBoundsMax;
+    dvec4 rootBoundsMinDiameter;
+    dvec4 rootBoundsMax;
 };
 
 layout(std430, binding = 0) readonly buffer CurrentStateBuffer
@@ -60,9 +60,9 @@ layout(std430, binding = 11) buffer ObjectLeafIndexBuffer
 uniform uint u_objectCount;
 uniform uint u_objectCapacity;
 
-uint GetOctant(vec3 position, vec3 nodeMin, float nodeSide)
+uint GetOctant(dvec3 position, dvec3 nodeMin, double nodeSide)
 {
-    vec3 midpoint = nodeMin + vec3(nodeSide * 0.5);
+    dvec3 midpoint = nodeMin + dvec3(nodeSide * 0.5);
     uint octant = 0u;
     if (position.x >= midpoint.x)
     {
@@ -145,8 +145,8 @@ void main()
         return;
     }
 
-    vec3 rootMin = metadata.rootBoundsMinDiameter.xyz;
-    float rootSide = metadata.rootBoundsMinDiameter.w;
+    dvec3 rootMin = metadata.rootBoundsMinDiameter.xyz;
+    double rootSide = metadata.rootBoundsMinDiameter.w;
     if (any(isnan(rootMin)) || any(isinf(rootMin)) || isnan(rootSide) || isinf(rootSide) ||
         rootSide <= 0.0)
     {
@@ -156,8 +156,8 @@ void main()
 
     nodes[0].links = uvec4(0u, 0u, 0u, 1u);
     nodes[0].range = uvec4(0u, activeCount, 0u, 0u);
-    nodes[0].boundsMinDiameter = vec4(rootMin, rootSide);
-    nodes[0].boundsMax = vec4(rootMin + vec3(rootSide), 0.0);
+    nodes[0].boundsMinDiameter = dvec4(rootMin, rootSide);
+    nodes[0].boundsMax = dvec4(rootMin + dvec3(rootSide), 0.0);
     metadata.counts.y = 1u;
     metadata.counts.z = 0u;
     metadata.counts.w = 0u;
@@ -199,8 +199,8 @@ void main()
         {
             octantCounts[octant] = 0u;
         }
-        float nodeSide = node.boundsMinDiameter.w;
-        vec3 nodeMin = node.boundsMinDiameter.xyz;
+        double nodeSide = node.boundsMinDiameter.w;
+        dvec3 nodeMin = node.boundsMinDiameter.xyz;
         for (uint offset = 0u; offset < objectCount; ++offset)
         {
             uint objectIndex = objectIndices[objectStart + offset];
@@ -255,7 +255,7 @@ void main()
         uint firstChildIndex = metadata.counts.y;
         uint childRank = 0u;
         uint rangeCursor = objectStart;
-        float childSide = nodeSide * 0.5;
+        double childSide = nodeSide * 0.5;
         for (uint octant = 0u; octant < 8u; ++octant)
         {
             uint childObjectCount = octantCounts[octant];
@@ -265,7 +265,7 @@ void main()
             }
 
             uint childIndex = firstChildIndex + childRank;
-            vec3 childMin = nodeMin;
+            dvec3 childMin = nodeMin;
             if ((octant & 1u) != 0u)
             {
                 childMin.x += childSide;
@@ -281,8 +281,8 @@ void main()
 
             nodes[childIndex].links = uvec4(0u, 0u, 0u, 1u);
             nodes[childIndex].range = uvec4(rangeCursor, childObjectCount, depth + 1u, 0u);
-            nodes[childIndex].boundsMinDiameter = vec4(childMin, childSide);
-            nodes[childIndex].boundsMax = vec4(childMin + vec3(childSide), 0.0);
+            nodes[childIndex].boundsMinDiameter = dvec4(childMin, childSide);
+            nodes[childIndex].boundsMax = dvec4(childMin + dvec3(childSide), 0.0);
             rangeCursor += childObjectCount;
             ++childRank;
         }

@@ -18,7 +18,7 @@
 #include <vector>
 
 extern const double kGravitationalConstant;
-extern const float kSpeedOfLight; // đổi từ float qua double
+extern const double kSpeedOfLight; 
 
 // numerical error
 extern double dt;
@@ -40,7 +40,7 @@ struct ShaderPrograms
     GLuint massAggregationCompute = 0;
     GLuint barnesHutCompute = 0;
     GLuint collisionCompute = 0;
-    GLuint nbodyCompute = 0;
+    // GLuint nbodyCompute = 0;
     GLuint integrateCompute = 0;
 };
 
@@ -68,13 +68,15 @@ struct ComputeUniformLocations
 
     GLint collisionObjectCount = -1;
 
-    GLint nbodyObjectCount = -1;
-    GLint nbodyGravitationalConstant = -1;
-    GLint nbodyEpsilon = -1;
+    // GLint nbodyObjectCount = -1;
+    // GLint nbodyGravitationalConstant = -1;
+    // GLint nbodyEpsilon = -1;
 
     GLint integrateObjectCount = -1;
     GLint integratePaused = -1;
     GLint integrateDt = -1;
+    GLint integrateG = -1;
+    GLint integrateEpsilon = -1;
 
     GLint gridObjectCount = -1;
     GLint gridWidth = -1;
@@ -135,21 +137,21 @@ struct MassAggregationValidation
 
 MassAggregationValidation ValidateMassAggregation(std::size_t objectCount);
 void RunBarnesHutCompute(GLuint computeShaderProgram, const ComputeUniformLocations &locations,
-                         size_t objectCount, float epsilon, float theta);
+                         size_t objectCount, double epsilon, float theta);
 void RunCollisionCompute(GLuint computeShaderProgram, const ComputeUniformLocations &locations,
                          size_t objectCount);
-void RunNBodyCompute(GLuint computeShaderProgram, const ComputeUniformLocations &locations,
-                     size_t objectCount, float epsilon);
+// void RunNBodyCompute(GLuint computeShaderProgram, const ComputeUniformLocations &locations,
+//                      size_t objectCount, float epsilon);
 void RunIntegration(GLuint computeShaderProgram, const ComputeUniformLocations &locations,
-                    size_t objectCount, bool paused, double timeStep);
+                    size_t objectCount, bool paused, double timeStep, double epsilon);
 void RunObjectStateSync(GLFWwindow *window, size_t &objectCount);
-void RunGpuStateTransition(GLuint nbodyShaderProgram, GLuint integrateShaderProgram,
-                           const ComputeUniformLocations &locations, size_t objectCount,
-                           float epsilon, bool paused, double timeStep);
+// void RunGpuStateTransition(GLuint nbodyShaderProgram, GLuint integrateShaderProgram,
+//                            const ComputeUniformLocations &locations, size_t objectCount,
+//                            float epsilon, bool paused, double timeStep);
 void RunBarnesHutStateTransition(GLuint barnesHutShaderProgram, GLuint collisionShaderProgram,
                                 GLuint integrateShaderProgram,
                                 const ComputeUniformLocations &locations, size_t objectCount,
-                                float epsilon, float theta, bool paused, double timeStep,
+                                double epsilon, float theta, bool paused, double timeStep,
                                 TrajectoryCsv *trajectory, std::size_t simulationStep);
 void RunGridCompute(GLuint computeShaderProgram, const ComputeUniformLocations &locations,
                     size_t objectCount);
@@ -183,22 +185,22 @@ class Object
     // Rendering metadata
     glm::vec4 color = glm::vec4(1.0f, 0.0f, 0.0f, 1.0f);
     // Simulation state
-    glm::vec3 position = glm::vec3(400, 300, 0);
-    glm::vec3 velocity = glm::vec3(0, 0, 0);
+    glm::dvec3 position = glm::dvec3(400, 300, 0);
+    glm::dvec3 velocity = glm::dvec3(0, 0, 0);
     // Interaction state
     bool initializing = false;
     bool launched = false;
     bool target = false;
     // Physical parameter
-    float mass;
-    float density;
+    double mass;
+    double density;
     // Derived state
-    float radius; // đổi từ float qua double
-    float rs;
+    double radius; // đổi từ float qua double
+    double rs;
     // Auxiliary state
-    glm::vec3 lastPos = position;
+    glm::dvec3 lastPos = position;
     // Constructor
-    Object(glm::vec3 initPosition, glm::vec3 initVelocity, float mass, float density = 3344)
+    Object(glm::dvec3 initPosition, glm::dvec3 initVelocity, double mass, double density = 3344)
     {
         this->id = AllocateObjectId();
         this->position = initPosition;
@@ -220,9 +222,9 @@ class Object
         this->radius =
             pow(((3 * this->mass / this->density) / (4 * 3.14159265359)), (1.0f / 3.0f)) / 100000;
     }
-    glm::vec3 GetPosition() const { return this->position; }
+    glm::dvec3 GetPosition() const { return this->position; }
 
-    void Accelerate(float x, float y, float z, double dt)
+    void Accelerate(double x, double y, double z, double dt)
     {
         // this->velocity[0] += x / 96;
         // this->velocity[1] += y / 96;
@@ -234,10 +236,10 @@ class Object
 
     float CheckCollision(const Object &other)
     {
-        float dx = other.position[0] - this->position[0];
-        float dy = other.position[1] - this->position[1];
-        float dz = other.position[2] - this->position[2];
-        float distance = std::pow(dx * dx + dy * dy + dz * dz, (1.0f / 2.0f));
+        double dx = other.position[0] - this->position[0];
+        double dy = other.position[1] - this->position[1];
+        double dz = other.position[2] - this->position[2];
+        double distance = std::pow(dx * dx + dy * dy + dz * dz, (1.0f / 2.0f));
         if (other.radius + this->radius > distance)
         {
             return -0.2f;
@@ -248,18 +250,18 @@ class Object
 
 struct GpuObjectState
 {
-    glm::vec4 position;
-    glm::vec4 velocity;
+    glm::dvec4 position;
+    glm::dvec4 velocity;
 };
 
 struct GpuObjectPhysical
 {
-    glm::vec4 massDensity;
+    glm::dvec4 massDensity;
 };
 
 struct GpuObjectDerived
 {
-    glm::vec4 radiusRs;
+    glm::dvec4 radiusRs;
 };
 
 struct GpuObjectControl
@@ -274,7 +276,7 @@ struct GpuObjectControl
 
 struct GpuObjectAcceleration
 {
-    glm::vec4 acceleration;
+    glm::dvec4 acceleration;
 };
 
 struct GpuObjectCollision
@@ -287,12 +289,12 @@ struct GpuObjectRender
     glm::vec4 color;
 };
 
-static_assert(sizeof(GpuObjectState) == 2 * sizeof(glm::vec4));
-static_assert(sizeof(GpuObjectPhysical) == sizeof(glm::vec4));
-static_assert(sizeof(GpuObjectDerived) == sizeof(glm::vec4));
+static_assert(sizeof(GpuObjectState) == 2 * sizeof(glm::dvec4));
+static_assert(sizeof(GpuObjectPhysical) == sizeof(glm::dvec4));
+static_assert(sizeof(GpuObjectDerived) == sizeof(glm::dvec4));
 static_assert(sizeof(GpuObjectControl) == sizeof(glm::vec4));
 static_assert(offsetof(GpuObjectControl, id) == 3 * sizeof(std::uint32_t));
-static_assert(sizeof(GpuObjectAcceleration) == 16);
+static_assert(sizeof(GpuObjectAcceleration) == 32);
 static_assert(sizeof(GpuObjectCollision) == 4);
 static_assert(sizeof(GpuObjectRender) == sizeof(glm::vec4));
 
@@ -314,7 +316,7 @@ extern float yaw;
 extern float pitch;
 extern float deltaTime;
 extern float lastFrame;
-extern float initMass; // đổi từ float qua double
+extern double initMass;
 extern int numRandomObjects;
 extern float gridSize;
 extern int gridDivisions;

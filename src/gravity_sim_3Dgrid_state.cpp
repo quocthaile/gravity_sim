@@ -3,8 +3,8 @@
 // Simulation and compute configuration.
 const double kGravitationalConstant = 6.6743e-11;
 const glm::vec3 kInitialCameraPosition(0.0f, 1000.0f, 5000.0f);
-const float kSpeedOfLight = 299792458.0; // đổi từ float qua double
-float initMass = 5.0f * pow(10, 20) / 5; // đổi từ float qua double
+const double kSpeedOfLight = 299792458.0; 
+double initMass = 5.0f * pow(10, 20) / 5; 
 int numRandomObjects = 200;
 float gridSize = 30000.0f;
 int gridDivisions = 200;

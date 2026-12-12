@@ -4,8 +4,8 @@ layout(local_size_x = 64) in;
 
 struct ObjectState
 {
-    vec4 position;
-    vec4 velocity;
+    dvec4 position;
+    dvec4 velocity;
 };
 
 struct ObjectControl
@@ -18,7 +18,7 @@ struct ObjectControl
 
 struct ObjectAcceleration
 {
-    vec4 acceleration;
+    dvec4 acceleration;
 };
 
 struct ObjectCollision
@@ -38,9 +38,14 @@ layout(std430, binding = 15) readonly buffer ObjectCollisionBuffer
     ObjectCollision collisions[];
 };
 
+layout(std430, binding = 2) readonly buffer ObjectPhysicalBuffer { dvec4 massDensity[]; };
+layout(std430, binding = 12) readonly buffer ObjectDerivedBuffer { dvec4 radiusRs[]; };
+uniform double u_G;
+
 uniform uint u_objectCount;
 uniform uint u_paused;
-uniform float u_dt;
+uniform double u_dt;
+uniform double u_epsilon;
 
 void main()
 {
@@ -53,17 +58,39 @@ void main()
     ObjectState source = currentState[objectIndex];
     if (controls[objectIndex].initializing == 0u && u_paused == 0u)
     {
-        vec3 velocity = source.velocity.xyz + accelerations[objectIndex].acceleration.xyz * u_dt;
-        float collisionScale = 1.0;
-        for (uint overlapIndex = 0u; overlapIndex < collisions[objectIndex].overlapCount;
-             ++overlapIndex)
+        dvec3 velocity = source.velocity.xyz;
+        if (collisions[objectIndex].overlapCount == 0u)
         {
-            collisionScale *= -0.2;
+            velocity += accelerations[objectIndex].acceleration.xyz * u_dt;
         }
-        velocity *= collisionScale;
+        else
+        {
+            for (uint j = 0u; j < u_objectCount; ++j)
+            {
+                if (j == objectIndex || controls[j].initializing != 0u)
+                    continue;
+
+                dvec3 delta = currentState[j].position.xyz - source.position.xyz;
+                double d = length(delta);
+                if (d <= 0.0)
+                    continue;
+
+                dvec3 direction = delta / d;
+                d *= 1000.0;
+                double denominator = d * d + u_epsilon * u_epsilon;
+
+                double Gforce = (u_G * massDensity[objectIndex].x * massDensity[j].x) / denominator;
+                double acc1 = Gforce / massDensity[objectIndex].x;
+                dvec3 acc = direction * acc1;
+
+                velocity += acc * u_dt;
+                if (length(delta) < radiusRs[objectIndex].x + radiusRs[j].x)
+                    velocity *= -0.2;
+            }
+        }
         nextState[objectIndex].position =
-            vec4(source.position.xyz + velocity * u_dt, source.position.w);
-        nextState[objectIndex].velocity = vec4(velocity, source.velocity.w);
+            dvec4(source.position.xyz + velocity * u_dt, source.position.w);
+        nextState[objectIndex].velocity = dvec4(velocity, source.velocity.w);
         return;
     }
 

@@ -52,23 +52,23 @@ static_assert(static_cast<std::uint32_t>(GpuOctreeBuildStatus::NonFiniteAccelera
 
 struct alignas(16) GpuMassAggregate
 {
-    glm::vec4 centerMass{};
+    glm::dvec4 centerMass{};
 };
 
 struct alignas(16) GpuOctreeNode
 {
     glm::uvec4 links{};
     glm::uvec4 range{};
-    glm::vec4 boundsMinDiameter{};
-    glm::vec4 boundsMax{};
+    glm::dvec4 boundsMinDiameter{};
+    glm::dvec4 boundsMax{};
 };
 
 struct alignas(16) GpuOctreeMetadata
 {
     glm::uvec4 counts{};
     glm::uvec4 configuration{};
-    glm::vec4 rootBoundsMinDiameter{};
-    glm::vec4 rootBoundsMax{};
+    glm::dvec4 rootBoundsMinDiameter{};
+    glm::dvec4 rootBoundsMax{};
 };
 
 using GpuObjectIndex = std::uint32_t;
@@ -83,24 +83,24 @@ inline GpuOctreeMetadata MakeUninitializedOctreeMetadata(std::size_t nodeCapacit
             glm::uvec4(kOctreeMaxDepth, kOctreeLeafCapacity,
                        static_cast<std::uint32_t>(nodeCapacity),
                        static_cast<std::uint32_t>(GpuOctreeBuildStatus::Uninitialized)),
-            glm::vec4(0.0f), glm::vec4(0.0f)};
+            glm::dvec4(0.0f), glm::dvec4(0.0f)};
 }
 
 static_assert(sizeof(glm::uvec4) == 16);
 static_assert(sizeof(glm::vec4) == 16);
 static_assert(CalculateOctreeNodeBufferCapacity(256) == 4097);
 static_assert(alignof(GpuMassAggregate) == 16);
-static_assert(sizeof(GpuMassAggregate) == 16);
+static_assert(sizeof(GpuMassAggregate) == 32);
 static_assert(offsetof(GpuMassAggregate, centerMass) == 0);
 static_assert(alignof(GpuOctreeNode) == 16);
-static_assert(sizeof(GpuOctreeNode) == 64);
+static_assert(sizeof(GpuOctreeNode) == 96);
 static_assert(offsetof(GpuOctreeNode, links) == 0);
 static_assert(offsetof(GpuOctreeNode, range) == 16);
 static_assert(offsetof(GpuOctreeNode, boundsMinDiameter) == 32);
-static_assert(offsetof(GpuOctreeNode, boundsMax) == 48);
+static_assert(offsetof(GpuOctreeNode, boundsMax) == 64);
 static_assert(alignof(GpuOctreeMetadata) == 16);
-static_assert(sizeof(GpuOctreeMetadata) == 64);
+static_assert(sizeof(GpuOctreeMetadata) == 96);
 static_assert(offsetof(GpuOctreeMetadata, counts) == 0);
 static_assert(offsetof(GpuOctreeMetadata, configuration) == 16);
 static_assert(offsetof(GpuOctreeMetadata, rootBoundsMinDiameter) == 32);
-static_assert(offsetof(GpuOctreeMetadata, rootBoundsMax) == 48);
+static_assert(offsetof(GpuOctreeMetadata, rootBoundsMax) == 64);

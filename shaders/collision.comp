@@ -4,8 +4,8 @@ layout(local_size_x = 64) in;
 
 struct ObjectState
 {
-    vec4 position;
-    vec4 velocity;
+    dvec4 position;
+    dvec4 velocity;
 };
 
 struct ObjectControl
@@ -18,7 +18,7 @@ struct ObjectControl
 
 struct ObjectDerived
 {
-    vec4 radiusRs;
+    dvec4 radiusRs;
 };
 
 struct ObjectCollision
@@ -58,7 +58,7 @@ void main()
         return;
     }
 
-    vec3 targetPosition = objects[targetIndex].position.xyz;
+    dvec3 targetPosition = objects[targetIndex].position.xyz;
     uint overlapCount = 0u;
     for (uint sourceIndex = 0u; sourceIndex < u_objectCount; ++sourceIndex)
     {
@@ -66,7 +66,7 @@ void main()
         {
             continue;
         }
-        float distance = length(objects[sourceIndex].position.xyz - targetPosition);
+        double distance = length(objects[sourceIndex].position.xyz - targetPosition);
         if (distance <= 0.0)
         {
             continue;

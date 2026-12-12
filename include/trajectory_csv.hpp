@@ -93,12 +93,12 @@ class TrajectoryCsv
     }
 
     void WriteObject(std::size_t step, double dt, std::size_t objectId,
-                     const glm::vec3 &position, const glm::vec3 &velocity,
-                     const glm::vec3 &acceleration, float mass, double rmsRadius)
+                     const glm::dvec3 &position, const glm::dvec3 &velocity,
+                     const glm::dvec3 &acceleration, double mass, double rmsRadius)
     {
         if (std::fprintf(file_,
-                         "%.10g,%zu,%zu,%.10g,%.10g,%.10g,%.10g,%.10g,%.10g,"
-                         "%.10g,%.10g,%.10g,%.10g,%.10g,%.10g,%.10g\n",
+                         "%.17g,%zu,%zu,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,"
+                         "%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g\n",
                          static_cast<double>(step) * dt, step, objectId,
                          static_cast<double>(position.x), static_cast<double>(position.y),
                          static_cast<double>(position.z), static_cast<double>(velocity.x),

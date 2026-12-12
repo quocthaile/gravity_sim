@@ -5,8 +5,8 @@
 #include <cmath>
 #include <cstdint>
 #include <fstream>
-#include <iomanip>
 #include <initializer_list>
+#include <iomanip>
 #include <limits>
 #include <random>
 #include <sstream>
@@ -34,11 +34,10 @@ void ValidateOctreeStorageCapacity(std::size_t objectCapacity, std::size_t nodeC
         throw std::runtime_error("OpenGL reported an invalid maximum SSBO block size");
     }
 
-    const auto validateBuffer = [maxStorageBlockSize](const char *name, std::size_t elementSize,
-                                                       std::size_t capacity)
+    const auto validateBuffer =
+        [maxStorageBlockSize](const char *name, std::size_t elementSize, std::size_t capacity)
     {
-        if (elementSize == 0 ||
-            capacity > std::numeric_limits<std::size_t>::max() / elementSize)
+        if (elementSize == 0 || capacity > std::numeric_limits<std::size_t>::max() / elementSize)
         {
             throw std::length_error(std::string(name) + " capacity overflows addressable memory");
         }
@@ -68,8 +67,8 @@ void ResetOctreeMetadata()
 void ValidateOctreeBindings()
 {
     constexpr BufferRole octreeRoles[] = {
-        BufferRole::MassField,       BufferRole::OctreeNodes,     BufferRole::ObjectIndexList,
-        BufferRole::OctreeMetadata,  BufferRole::ObjectLeafIndex,
+        BufferRole::MassField,      BufferRole::OctreeNodes,     BufferRole::ObjectIndexList,
+        BufferRole::OctreeMetadata, BufferRole::ObjectLeafIndex,
     };
 
     for (const BufferRole role : octreeRoles)
@@ -86,24 +85,29 @@ void ValidateOctreeBindings()
 
 // Tolerances for float comparison: absolute for values near zero, relative for large magnitudes
 // (e.g. mass ~1e22) where a fixed absolute epsilon would be meaningless.
-constexpr float kFloatAbsEpsilon = 1e-6f;
-constexpr float kFloatRelEpsilon = 1e-5f;
+constexpr double kDoubleAbsEpsilon = 1e-6f;
+constexpr double kDoubleRelEpsilon = 1e-5f;
 
-bool IsNearlyEqual(float left, float right)
+bool IsNearlyEqual(double left, double right)
 {
     if (left == right) // Fast path; also handles matching infinities.
     {
         return true;
     }
-    const float diff = std::fabs(left - right);
-    const float scale = std::max(std::fabs(left), std::fabs(right));
-    return diff <= std::max(kFloatAbsEpsilon, kFloatRelEpsilon * scale);
+    const double diff = std::fabs(left - right);
+    const double scale = std::max(std::fabs(left), std::fabs(right));
+    return diff <= std::max(kDoubleAbsEpsilon, kDoubleRelEpsilon * scale);
 }
 
 bool IsSameVec4(const glm::vec4 &left, const glm::vec4 &right)
 {
     return IsNearlyEqual(left.x, right.x) && IsNearlyEqual(left.y, right.y) &&
            IsNearlyEqual(left.z, right.z) && IsNearlyEqual(left.w, right.w);
+}
+
+bool IsSameVec4(const glm::dvec4 &left, const glm::dvec4 &right)
+{
+    return left.x == right.x && left.y == right.y && left.z == right.z && left.w == right.w;
 }
 
 std::uint32_t AllocateObjectId()
@@ -140,7 +144,7 @@ void CreateShaderProgram(ShaderPrograms &shaderPrograms)
     shaderPrograms.massAggregationCompute = CreateComputeProgram("shaders/mass_aggregation.comp");
     shaderPrograms.barnesHutCompute = CreateComputeProgram("shaders/barnes_hut.comp");
     shaderPrograms.collisionCompute = CreateComputeProgram("shaders/collision.comp");
-    shaderPrograms.nbodyCompute = CreateComputeProgram("shaders/nbody.comp");
+    // shaderPrograms.nbodyCompute = CreateComputeProgram("shaders/nbody.comp");
     shaderPrograms.integrateCompute = CreateComputeProgram("shaders/integrate.comp");
 }
 
@@ -161,12 +165,12 @@ void InitializeComputeUniformLocations(const ShaderPrograms &programs,
 
     locations.boundingBoxObjectCount =
         getRequiredLocation(programs.boundingBoxCompute, "boundingBoxCompute", "u_objectCount");
-    locations.boundingBoxObjectCapacity = getRequiredLocation(
-        programs.boundingBoxCompute, "boundingBoxCompute", "u_objectCapacity");
+    locations.boundingBoxObjectCapacity =
+        getRequiredLocation(programs.boundingBoxCompute, "boundingBoxCompute", "u_objectCapacity");
     locations.octreeBuildObjectCount =
         getRequiredLocation(programs.octreeBuildCompute, "octreeBuildCompute", "u_objectCount");
-    locations.octreeBuildObjectCapacity = getRequiredLocation(
-        programs.octreeBuildCompute, "octreeBuildCompute", "u_objectCapacity");
+    locations.octreeBuildObjectCapacity =
+        getRequiredLocation(programs.octreeBuildCompute, "octreeBuildCompute", "u_objectCapacity");
 
     locations.barnesHutObjectCount =
         getRequiredLocation(programs.barnesHutCompute, "barnesHutCompute", "u_objectCount");
@@ -179,11 +183,12 @@ void InitializeComputeUniformLocations(const ShaderPrograms &programs,
     locations.collisionObjectCount =
         getRequiredLocation(programs.collisionCompute, "collisionCompute", "u_objectCount");
 
-    locations.nbodyObjectCount =
-        getRequiredLocation(programs.nbodyCompute, "nbodyCompute", "u_objectCount");
-    locations.nbodyGravitationalConstant = getRequiredLocation(
-        programs.nbodyCompute, "nbodyCompute", "u_gravitationalConstant");
-    locations.nbodyEpsilon = getRequiredLocation(programs.nbodyCompute, "nbodyCompute", "u_epsilon");
+    // locations.nbodyObjectCount =
+    //     getRequiredLocation(programs.nbodyCompute, "nbodyCompute", "u_objectCount");
+    // locations.nbodyGravitationalConstant = getRequiredLocation(
+    //     programs.nbodyCompute, "nbodyCompute", "u_gravitationalConstant");
+    // locations.nbodyEpsilon = getRequiredLocation(programs.nbodyCompute, "nbodyCompute",
+    // "u_epsilon");
 
     locations.integrateObjectCount =
         getRequiredLocation(programs.integrateCompute, "integrateCompute", "u_objectCount");
@@ -192,11 +197,16 @@ void InitializeComputeUniformLocations(const ShaderPrograms &programs,
     locations.integrateDt =
         getRequiredLocation(programs.integrateCompute, "integrateCompute", "u_dt");
 
+    locations.integrateG =
+        getRequiredLocation(programs.integrateCompute, "integrateCompute", "u_G");
+
+    locations.integrateEpsilon =
+        getRequiredLocation(programs.integrateCompute, "integrateCompute", "u_epsilon");
+
     locations.gridObjectCount =
         getRequiredLocation(programs.gridCompute, "gridCompute", "u_objectCount");
     locations.gridWidth = getRequiredLocation(programs.gridCompute, "gridCompute", "u_gridWidth");
-    locations.gridHeight =
-        getRequiredLocation(programs.gridCompute, "gridCompute", "u_gridHeight");
+    locations.gridHeight = getRequiredLocation(programs.gridCompute, "gridCompute", "u_gridHeight");
 }
 
 glm::mat4 CreateScenePerspectiveProjection()
@@ -606,11 +616,11 @@ void objectGpuState(size_t firstObject, size_t objectCount)
     {
         Object &object = objs[i];
         object.gpuStateIndex = i;
-        const GpuObjectState initialState = {glm::vec4(object.GetPosition(), 0.0f),
-                                             glm::vec4(object.velocity, 0.0f)};
+        const GpuObjectState initialState = {glm::dvec4(object.GetPosition(), 0.0f),
+                                             glm::dvec4(object.velocity, 0.0f)};
         state[i] = initialState;
-        physical[i] = {glm::vec4(object.mass, object.density, 0.0f, 0.0f)};
-        derived[i] = {glm::vec4(object.radius, object.rs, 0.0f, 0.0f)};
+        physical[i] = {glm::dvec4(object.mass, object.density, 0.0f, 0.0f)};
+        derived[i] = {glm::dvec4(object.radius, object.rs, 0.0f, 0.0f)};
         control[i] = {static_cast<std::uint32_t>(object.initializing),
                       static_cast<std::uint32_t>(object.launched),
                       static_cast<std::uint32_t>(object.target), object.id};
@@ -669,8 +679,8 @@ void SynchronizeObjectGpuProperties(size_t objectIndex)
     }
 
     const Object &object = objs[objectIndex];
-    const glm::vec4 massDensity(object.mass, object.density, 0.0f, 0.0f);
-    const glm::vec4 radiusRs(object.radius, object.rs, 0.0f, 0.0f);
+    const glm::dvec4 massDensity(object.mass, object.density, 0.0f, 0.0f);
+    const glm::dvec4 radiusRs(object.radius, object.rs, 0.0f, 0.0f);
     const GpuObjectControl objectControl = {static_cast<std::uint32_t>(object.initializing),
                                             static_cast<std::uint32_t>(object.launched),
                                             static_cast<std::uint32_t>(object.target), object.id};
@@ -716,8 +726,8 @@ void UploadInitializingObjectState(size_t objectIndex)
 
     gpuMemoryManager.WaitForGpuCompletion();
     const Object &object = objs[objectIndex];
-    const GpuObjectState state = {glm::vec4(object.GetPosition(), 0.0f),
-                                  glm::vec4(object.velocity, 0.0f)};
+    const GpuObjectState state = {glm::dvec4(object.GetPosition(), 0.0f),
+                                  glm::dvec4(object.velocity, 0.0f)};
     const size_t logicalCount = objs.size();
     const size_t byteOffset = objectIndex * sizeof(GpuObjectState);
     gpuMemoryManager.Upload(BufferRole::CurrentState, &state, sizeof(state), logicalCount,
@@ -829,7 +839,7 @@ void ComputePipeline(const std::vector<glm::vec4> &gridVertices)
     ValidateOctreeBindings();
     gpuMemoryManager.Create({BufferRole::BaseGrid, GL_SHADER_STORAGE_BUFFER,
                              GpuStorageMode::GpuResident, CpuAccess::None, MappingMode::None,
-                             sizeof(glm::vec4), gridVertices.size()});
+                             sizeof(glm::dvec4), gridVertices.size()});
     gpuMemoryManager.Upload(BufferRole::BaseGrid, gridVertices.data(),
                             gridVertices.size() * sizeof(glm::vec4), gridVertices.size());
     gpuMemoryManager.Create({BufferRole::DeformedGrid, GL_SHADER_STORAGE_BUFFER,
@@ -837,39 +847,38 @@ void ComputePipeline(const std::vector<glm::vec4> &gridVertices)
                              sizeof(glm::vec4), gridVertices.size()});
 }
 
-void RunNBodyCompute(GLuint computeShaderProgram, const ComputeUniformLocations &locations,
-                     size_t objectCount, float epsilon)
-{
-    if (objectCount == 0)
-    {
-        return;
-    }
+// void RunNBodyCompute(GLuint computeShaderProgram, const ComputeUniformLocations &locations,
+//                      size_t objectCount, double epsilon)
+// {
+//     if (objectCount == 0)
+//     {
+//         return;
+//     }
 
-    constexpr GLuint localSizeX = 64;
-    const GLuint groupCountX = static_cast<GLuint>((objectCount + localSizeX - 1) / localSizeX);
+//     constexpr GLuint localSizeX = 64;
+//     const GLuint groupCountX = static_cast<GLuint>((objectCount + localSizeX - 1) / localSizeX);
 
-    glUseProgram(computeShaderProgram);
+//     glUseProgram(computeShaderProgram);
 
-    glUniform1ui(locations.nbodyObjectCount, static_cast<GLuint>(objectCount));
-    glUniform1d(locations.nbodyGravitationalConstant, kGravitationalConstant);
-    glUniform1f(locations.nbodyEpsilon, epsilon);
+//     glUniform1ui(locations.nbodyObjectCount, static_cast<GLuint>(objectCount));
+//     glUniform1d(locations.nbodyGravitationalConstant, kGravitationalConstant);
+//     glUniform1d(locations.nbodyEpsilon, epsilon);
 
-    glDispatchCompute(groupCountX, 1, 1);
-    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+//     glDispatchCompute(groupCountX, 1, 1);
+//     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
-    static size_t lastReportedObjectCount = std::numeric_limits<size_t>::max();
-    if (objectCount != lastReportedObjectCount)
-    {
-        std::cout << "GPU N-body dispatch: objects=" << objectCount
-                  << ", work groups=" << groupCountX << " x 1 x 1" << std::endl;
-        lastReportedObjectCount = objectCount;
-    }
-}
+//     static size_t lastReportedObjectCount = std::numeric_limits<size_t>::max();
+//     if (objectCount != lastReportedObjectCount)
+//     {
+//         std::cout << "GPU N-body dispatch: objects=" << objectCount
+//                   << ", work groups=" << groupCountX << " x 1 x 1" << std::endl;
+//         lastReportedObjectCount = objectCount;
+//     }
+// }
 
 namespace
 {
-template <typename T>
-std::vector<T> ReadOctreeBuffer(BufferRole role, std::size_t count)
+template <typename T> std::vector<T> ReadOctreeBuffer(BufferRole role, std::size_t count)
 {
     const GpuBuffer &buffer = gpuMemoryManager.Get(role);
     if (count > buffer.Capacity() || count > std::numeric_limits<std::size_t>::max() / sizeof(T))
@@ -899,8 +908,7 @@ void ValidateOctreeDebug(std::size_t objectCount)
 
     const auto *controls =
         gpuMemoryManager.Get(BufferRole::ObjectControl).MappedPtr<GpuObjectControl>();
-    const auto *states =
-        gpuMemoryManager.Get(BufferRole::CurrentState).MappedPtr<GpuObjectState>();
+    const auto *states = gpuMemoryManager.Get(BufferRole::CurrentState).MappedPtr<GpuObjectState>();
     if (controls == nullptr || states == nullptr)
     {
         throw std::runtime_error("Object buffers are unavailable for Octree validation");
@@ -920,16 +928,15 @@ void ValidateOctreeDebug(std::size_t objectCount)
     const auto status = static_cast<GpuOctreeBuildStatus>(metadata.configuration.w);
     if (metadata.counts.x != expectedActiveCount)
     {
-        throw std::runtime_error("Octree active-object count " +
-                                 std::to_string(metadata.counts.x) + " does not match " +
-                                 std::to_string(expectedActiveCount) +
+        throw std::runtime_error("Octree active-object count " + std::to_string(metadata.counts.x) +
+                                 " does not match " + std::to_string(expectedActiveCount) +
                                  " active objects in ObjectControl; build status=" +
                                  std::to_string(metadata.configuration.w) + ", rootMin=(" +
                                  std::to_string(metadata.rootBoundsMinDiameter.x) + "," +
                                  std::to_string(metadata.rootBoundsMinDiameter.y) + "," +
-                                 std::to_string(metadata.rootBoundsMinDiameter.z) + "), side=" +
-                                 std::to_string(metadata.rootBoundsMinDiameter.w) + ", rootMax=(" +
-                                 std::to_string(metadata.rootBoundsMax.x) + "," +
+                                 std::to_string(metadata.rootBoundsMinDiameter.z) +
+                                 "), side=" + std::to_string(metadata.rootBoundsMinDiameter.w) +
+                                 ", rootMax=(" + std::to_string(metadata.rootBoundsMax.x) + "," +
                                  std::to_string(metadata.rootBoundsMax.y) + "," +
                                  std::to_string(metadata.rootBoundsMax.z) + ")");
     }
@@ -944,8 +951,7 @@ void ValidateOctreeDebug(std::size_t objectCount)
     }
     if (status != GpuOctreeBuildStatus::Valid || metadata.counts.w != 0u ||
         metadata.counts.y == 0u || metadata.counts.y > metadata.configuration.z ||
-        metadata.configuration.z !=
-            gpuMemoryManager.Get(BufferRole::OctreeNodes).Capacity())
+        metadata.configuration.z != gpuMemoryManager.Get(BufferRole::OctreeNodes).Capacity())
     {
         throw std::runtime_error("GPU Octree construction did not produce a valid tree");
     }
@@ -954,10 +960,8 @@ void ValidateOctreeDebug(std::size_t objectCount)
     const auto nodes = ReadOctreeBuffer<GpuOctreeNode>(BufferRole::OctreeNodes, nodeCount);
     const auto objectIndices =
         ReadOctreeBuffer<GpuObjectIndex>(BufferRole::ObjectIndexList, expectedActiveCount);
-    const auto objectLeafIndices =
-        ReadOctreeBuffer<GpuObjectIndex>(BufferRole::ObjectLeafIndex,
-                                         gpuMemoryManager.Get(BufferRole::ObjectLeafIndex)
-                                             .Capacity());
+    const auto objectLeafIndices = ReadOctreeBuffer<GpuObjectIndex>(
+        BufferRole::ObjectLeafIndex, gpuMemoryManager.Get(BufferRole::ObjectLeafIndex).Capacity());
     std::vector<std::uint8_t> objectOccurrences(objectCount, 0u);
     std::vector<std::uint8_t> occupiedIndexSlots(expectedActiveCount, 0u);
     std::size_t leafCount = 0;
@@ -966,8 +970,7 @@ void ValidateOctreeDebug(std::size_t objectCount)
     {
         const GpuOctreeNode &node = nodes[nodeIndex];
         if ((node.links.w & kOctreeNodeFlagOccupied) == 0u ||
-            node.range.z > metadata.configuration.x ||
-            !(node.boundsMinDiameter.w > 0.0f) ||
+            node.range.z > metadata.configuration.x || !(node.boundsMinDiameter.w > 0.0f) ||
             !std::isfinite(node.boundsMinDiameter.w))
         {
             throw std::runtime_error("Octree contains an uninitialized or invalid node");
@@ -986,19 +989,17 @@ void ValidateOctreeDebug(std::size_t objectCount)
             {
                 const std::size_t listIndex = node.range.x + offset;
                 const GpuObjectIndex objectIndex = objectIndices[listIndex];
-                if (listIndex >= occupiedIndexSlots.size() ||
-                    occupiedIndexSlots[listIndex] != 0u || objectIndex >= objectCount ||
-                    activeObjects[objectIndex] == 0u ||
+                if (listIndex >= occupiedIndexSlots.size() || occupiedIndexSlots[listIndex] != 0u ||
+                    objectIndex >= objectCount || activeObjects[objectIndex] == 0u ||
                     objectOccurrences[objectIndex] != 0u ||
                     objectLeafIndices[objectIndex] != nodeIndex)
                 {
                     throw std::runtime_error("Octree leaf contains an invalid or duplicate object");
                 }
-                const glm::vec3 position = states[objectIndex].position;
-                const glm::vec3 boundsMin = node.boundsMinDiameter;
-                const glm::vec3 boundsMax = node.boundsMax;
-                const float boundsTolerance =
-                    std::max(node.boundsMinDiameter.w * 1.0e-5f, 1.0e-4f);
+                const glm::dvec3 position = states[objectIndex].position;
+                const glm::dvec3 boundsMin = node.boundsMinDiameter;
+                const glm::dvec3 boundsMax = node.boundsMax;
+                const double boundsTolerance = std::max(node.boundsMinDiameter.w * 1.0e-5, 1.0e-4);
                 if (glm::any(glm::lessThan(position, boundsMin - boundsTolerance)) ||
                     glm::any(glm::greaterThan(position, boundsMax + boundsTolerance)))
                 {
@@ -1018,8 +1019,8 @@ void ValidateOctreeDebug(std::size_t objectCount)
             mask >>= 1u;
         }
         if ((node.links.z & 0xFFFFFF00u) != 0u || node.links.y != maskChildCount ||
-            node.links.y == 0u ||
-            node.links.x > nodeCount || node.links.y > nodeCount - node.links.x)
+            node.links.y == 0u || node.links.x > nodeCount ||
+            node.links.y > nodeCount - node.links.x)
         {
             throw std::runtime_error("Octree internal node has invalid child links");
         }
@@ -1035,11 +1036,12 @@ void ValidateOctreeDebug(std::size_t objectCount)
             if ((child.links.w & kOctreeNodeFlagOccupied) == 0u ||
                 child.range.z != node.range.z + 1u)
             {
-                throw std::runtime_error("Octree child range is not contiguous or depth is invalid");
+                throw std::runtime_error(
+                    "Octree child range is not contiguous or depth is invalid");
             }
 
-            const float childSide = node.boundsMinDiameter.w * 0.5f;
-            glm::vec3 expectedChildMin = node.boundsMinDiameter;
+            const double childSide = node.boundsMinDiameter.w * 0.5;
+            glm::dvec3 expectedChildMin = node.boundsMinDiameter;
             if ((octant & 1u) != 0u)
             {
                 expectedChildMin.x += childSide;
@@ -1052,11 +1054,11 @@ void ValidateOctreeDebug(std::size_t objectCount)
             {
                 expectedChildMin.z += childSide;
             }
-            const glm::vec3 childMin = child.boundsMinDiameter;
-            const float boundsTolerance = std::max(childSide * 1.0e-5f, 1.0e-4f);
+            const glm::dvec3 childMin = child.boundsMinDiameter;
+            const double boundsTolerance = std::max(childSide * 1.0e-5, 1.0e-4);
             if (std::abs(child.boundsMinDiameter.w - childSide) > boundsTolerance ||
                 glm::any(glm::greaterThan(glm::abs(childMin - expectedChildMin),
-                                          glm::vec3(boundsTolerance))))
+                                          glm::dvec3(boundsTolerance))))
             {
                 throw std::runtime_error("Octree child bounds do not match its octant");
             }
@@ -1100,8 +1102,7 @@ MassAggregationValidation ValidateMassAggregation(std::size_t objectCount)
     const auto status = static_cast<GpuOctreeBuildStatus>(metadata.configuration.w);
     const auto *controls =
         gpuMemoryManager.Get(BufferRole::ObjectControl).MappedPtr<GpuObjectControl>();
-    const auto *states =
-        gpuMemoryManager.Get(BufferRole::CurrentState).MappedPtr<GpuObjectState>();
+    const auto *states = gpuMemoryManager.Get(BufferRole::CurrentState).MappedPtr<GpuObjectState>();
     const auto *physical =
         gpuMemoryManager.Get(BufferRole::ObjectPhysical).MappedPtr<GpuObjectPhysical>();
     if (controls == nullptr || states == nullptr || physical == nullptr)
@@ -1118,8 +1119,7 @@ MassAggregationValidation ValidateMassAggregation(std::size_t objectCount)
     for (std::size_t objectIndex = 0; objectIndex < objectCount; ++objectIndex)
     {
         const std::uint32_t objectId = controls[objectIndex].id;
-        if (objectId == kInvalidObjectId ||
-            !objectIndexById.emplace(objectId, objectIndex).second)
+        if (objectId == kInvalidObjectId || !objectIndexById.emplace(objectId, objectIndex).second)
         {
             throw std::runtime_error("Mass validation found an invalid or duplicate object ID");
         }
@@ -1146,8 +1146,7 @@ MassAggregationValidation ValidateMassAggregation(std::size_t objectCount)
 
     if (metadata.counts.x != expectedActiveCount)
     {
-        throw std::runtime_error(
-            "Mass aggregation active-object count differs from ObjectControl");
+        throw std::runtime_error("Mass aggregation active-object count differs from ObjectControl");
     }
     if (expectedActiveCount == 0)
     {
@@ -1175,8 +1174,7 @@ MassAggregationValidation ValidateMassAggregation(std::size_t objectCount)
     const auto nodes = ReadOctreeBuffer<GpuOctreeNode>(BufferRole::OctreeNodes, nodeCount);
     const auto objectIndices =
         ReadOctreeBuffer<GpuObjectIndex>(BufferRole::ObjectIndexList, expectedActiveCount);
-    const auto aggregates =
-        ReadOctreeBuffer<GpuMassAggregate>(BufferRole::MassField, nodeCount);
+    const auto aggregates = ReadOctreeBuffer<GpuMassAggregate>(BufferRole::MassField, nodeCount);
     std::unordered_set<std::uint32_t> visitedObjectIds;
     visitedObjectIds.reserve(expectedActiveCount);
     std::vector<std::size_t> parents(nodeCount, std::numeric_limits<std::size_t>::max());
@@ -1234,8 +1232,8 @@ MassAggregationValidation ValidateMassAggregation(std::size_t objectCount)
         {
             const std::size_t firstChild = node.links.x;
             childCount = node.links.y;
-            if (childCount == 0 || firstChild > nodeCount ||
-                childCount > nodeCount - firstChild || firstChild <= nodeIndex)
+            if (childCount == 0 || firstChild > nodeCount || childCount > nodeCount - firstChild ||
+                firstChild <= nodeIndex)
             {
                 throw std::runtime_error("Mass aggregation internal node has invalid child links");
             }
@@ -1295,8 +1293,7 @@ MassAggregationValidation ValidateMassAggregation(std::size_t objectCount)
     }
     for (std::size_t nodeIndex = 0; nodeIndex < nodeCount; ++nodeIndex)
     {
-        if (nodeIndex != rootIndex &&
-            parents[nodeIndex] == std::numeric_limits<std::size_t>::max())
+        if (nodeIndex != rootIndex && parents[nodeIndex] == std::numeric_limits<std::size_t>::max())
         {
             throw std::runtime_error("Octree contains a node unreachable from its root");
         }
@@ -1361,8 +1358,7 @@ void ValidateCollisionDebug(std::size_t objectCount)
 {
     const auto *controls =
         gpuMemoryManager.Get(BufferRole::ObjectControl).MappedPtr<GpuObjectControl>();
-    const auto *states =
-        gpuMemoryManager.Get(BufferRole::CurrentState).MappedPtr<GpuObjectState>();
+    const auto *states = gpuMemoryManager.Get(BufferRole::CurrentState).MappedPtr<GpuObjectState>();
     const auto *derived =
         gpuMemoryManager.Get(BufferRole::ObjectDerived).MappedPtr<GpuObjectDerived>();
     const auto *collisions =
@@ -1377,15 +1373,15 @@ void ValidateCollisionDebug(std::size_t objectCount)
         std::uint32_t expectedOverlapCount = 0;
         if (controls[targetIndex].initializing == 0u)
         {
-            const glm::vec3 targetPosition = states[targetIndex].position;
+            const glm::dvec3 targetPosition = states[targetIndex].position;
             for (std::size_t sourceIndex = 0; sourceIndex < objectCount; ++sourceIndex)
             {
                 if (sourceIndex == targetIndex || controls[sourceIndex].initializing != 0u)
                 {
                     continue;
                 }
-                const float distance =
-                    glm::length(glm::vec3(states[sourceIndex].position) - targetPosition);
+                const double distance =
+                    glm::length(glm::dvec3(states[sourceIndex].position) - targetPosition);
                 if (distance > 0.0f &&
                     derived[sourceIndex].radiusRs.x + derived[targetIndex].radiusRs.x > distance)
                 {
@@ -1402,8 +1398,7 @@ void ValidateCollisionDebug(std::size_t objectCount)
 
 void ValidateGridDeformationDebug(std::size_t objectCount, std::size_t gridVertexCount)
 {
-    const auto *states =
-        gpuMemoryManager.Get(BufferRole::CurrentState).MappedPtr<GpuObjectState>();
+    const auto *states = gpuMemoryManager.Get(BufferRole::CurrentState).MappedPtr<GpuObjectState>();
     const auto *derived =
         gpuMemoryManager.Get(BufferRole::ObjectDerived).MappedPtr<GpuObjectDerived>();
     if (states == nullptr || derived == nullptr)
@@ -1411,8 +1406,7 @@ void ValidateGridDeformationDebug(std::size_t objectCount, std::size_t gridVerte
         throw std::runtime_error("Object buffers are unavailable for grid validation");
     }
 
-    const auto basePositions =
-        ReadOctreeBuffer<glm::vec4>(BufferRole::BaseGrid, gridVertexCount);
+    const auto basePositions = ReadOctreeBuffer<glm::vec4>(BufferRole::BaseGrid, gridVertexCount);
     const auto deformedPositions =
         ReadOctreeBuffer<glm::vec4>(BufferRole::DeformedGrid, gridVertexCount);
     for (std::size_t vertexIndex = 0; vertexIndex < gridVertexCount; ++vertexIndex)
@@ -1428,13 +1422,12 @@ void ValidateGridDeformationDebug(std::size_t objectCount, std::size_t gridVerte
             distanceMeters = std::max(distanceMeters, objectSchwarzschildRadius * 1.0001f);
             if (objectSchwarzschildRadius > 0.0f)
             {
-                totalDisplacement -=
-                    (2.0e11f * objectSchwarzschildRadius) / distanceMeters;
+                totalDisplacement -= (2.0e11f * objectSchwarzschildRadius) / distanceMeters;
             }
         }
 
-        const glm::vec4 expected(basePosition.x, basePosition.y + totalDisplacement,
-                                 basePosition.z, 1.0f);
+        const glm::vec4 expected(basePosition.x, basePosition.y + totalDisplacement, basePosition.z,
+                                 1.0f);
         const glm::vec4 actual = deformedPositions[vertexIndex];
         if (!IsSameVec4(actual, expected))
         {
@@ -1451,8 +1444,7 @@ void RunOctreeConstruction(GLuint boundingBoxShaderProgram, GLuint octreeBuildSh
                            const ComputeUniformLocations &locations, size_t objectCount)
 {
     const size_t objectCapacity = gpuMemoryManager.Get(BufferRole::CurrentState).Capacity();
-    if (objectCount > objectCapacity ||
-        objectCount > std::numeric_limits<std::uint32_t>::max() ||
+    if (objectCount > objectCapacity || objectCount > std::numeric_limits<std::uint32_t>::max() ||
         objectCapacity > std::numeric_limits<std::uint32_t>::max())
     {
         throw std::length_error("Octree object count exceeds its 32-bit GPU index range");
@@ -1520,26 +1512,25 @@ void RunMassAggregation(GLuint computeShaderProgram, size_t objectCount, bool va
 }
 
 void RunBarnesHutCompute(GLuint computeShaderProgram, const ComputeUniformLocations &locations,
-                         size_t objectCount, float epsilon, float theta)
+                         size_t objectCount, double epsilon, double theta)
 {
     if (objectCount == 0)
     {
         return;
     }
-    if (objectCount > std::numeric_limits<GLuint>::max() || !(theta > 0.0f) ||
-        !std::isfinite(theta) || !(epsilon >= 0.0f) || !std::isfinite(epsilon))
+    if (objectCount > std::numeric_limits<GLuint>::max() || !(theta > 0.0) ||
+        !std::isfinite(theta) || !(epsilon >= 0.0) || !std::isfinite(epsilon))
     {
         throw std::invalid_argument("Invalid Barnes-Hut object count, theta, or softening value");
     }
 
     constexpr GLuint localSizeX = 64;
-    const GLuint groupCountX =
-        static_cast<GLuint>((objectCount + localSizeX - 1) / localSizeX);
+    const GLuint groupCountX = static_cast<GLuint>((objectCount + localSizeX - 1) / localSizeX);
     glUseProgram(computeShaderProgram);
     glUniform1ui(locations.barnesHutObjectCount, static_cast<GLuint>(objectCount));
     glUniform1d(locations.barnesHutGravitationalConstant, kGravitationalConstant);
-    glUniform1f(locations.barnesHutEpsilon, epsilon);
-    glUniform1f(locations.barnesHutTheta, theta);
+    glUniform1d(locations.barnesHutEpsilon, epsilon);
+    glUniform1d(locations.barnesHutTheta, theta);
     glDispatchCompute(groupCountX, 1, 1);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
@@ -1567,8 +1558,7 @@ void RunCollisionCompute(GLuint computeShaderProgram, const ComputeUniformLocati
         return;
     }
     constexpr GLuint localSizeX = 64;
-    const GLuint groupCountX =
-        static_cast<GLuint>((objectCount + localSizeX - 1) / localSizeX);
+    const GLuint groupCountX = static_cast<GLuint>((objectCount + localSizeX - 1) / localSizeX);
     glUseProgram(computeShaderProgram);
     glUniform1ui(locations.collisionObjectCount, static_cast<GLuint>(objectCount));
     glDispatchCompute(groupCountX, 1, 1);
@@ -1591,7 +1581,7 @@ void RunCollisionCompute(GLuint computeShaderProgram, const ComputeUniformLocati
 }
 
 void RunIntegration(GLuint computeShaderProgram, const ComputeUniformLocations &locations,
-                    size_t objectCount, bool paused, double timeStep)
+                    size_t objectCount, bool paused, double timeStep, double epsilon)
 {
     if (objectCount == 0)
     {
@@ -1603,7 +1593,9 @@ void RunIntegration(GLuint computeShaderProgram, const ComputeUniformLocations &
     glUseProgram(computeShaderProgram);
     glUniform1ui(locations.integrateObjectCount, static_cast<GLuint>(objectCount));
     glUniform1ui(locations.integratePaused, static_cast<GLuint>(paused));
-    glUniform1f(locations.integrateDt, static_cast<float>(timeStep));
+    glUniform1d(locations.integrateDt, timeStep);
+    glUniform1d(locations.integrateG, kGravitationalConstant);
+    glUniform1d(locations.integrateEpsilon, epsilon);
     glDispatchCompute(groupCountX, 1, 1);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 }
@@ -1628,40 +1620,41 @@ void RunObjectStateSync(GLFWwindow *window, size_t &objectCount)
     }
 }
 
-void RunGpuStateTransition(GLuint nbodyShaderProgram, GLuint integrateShaderProgram,
-                           const ComputeUniformLocations &locations, size_t objectCount,
-                           float epsilon, bool paused, double timeStep)
-{
-    if (objectCount == 0)
-    {
-        return;
-    }
+// void RunGpuStateTransition(GLuint nbodyShaderProgram, GLuint integrateShaderProgram,
+//                            const ComputeUniformLocations &locations, size_t objectCount,
+//                            double epsilon, bool paused, double timeStep)
+// {
+//     if (objectCount == 0)
+//     {
+//         return;
+//     }
 
-    // Ensure that any CPU writes to persistently mapped buffers are visible to the GPU before running
-    glMemoryBarrier(GL_CLIENT_MAPPED_BUFFER_BARRIER_BIT);
-    // Run the N-body compute shader to calculate accelerations based on current positions and masses.
-    RunNBodyCompute(nbodyShaderProgram, locations, objectCount, epsilon);
-    // Run the integration compute shader
-    RunIntegration(integrateShaderProgram, locations, objectCount, paused, timeStep);
-    // Ping-pong the current and next state buffers for the next frame's computations.
-    gpuMemoryManager.SwapCurrentNext();
+//     // Ensure that any CPU writes to persistently mapped buffers are visible to the GPU before
+//     running glMemoryBarrier(GL_CLIENT_MAPPED_BUFFER_BARRIER_BIT);
+//     // Run the N-body compute shader to calculate accelerations based on current positions and
+//     masses. RunNBodyCompute(nbodyShaderProgram, locations, objectCount, epsilon);
+//     // Run the integration compute shader
+//     RunIntegration(integrateShaderProgram, locations, objectCount, paused, timeStep);
+//     // Ping-pong the current and next state buffers for the next frame's computations.
+//     gpuMemoryManager.SwapCurrentNext();
 
-    static bool reportedRoles = false;
-    if (!reportedRoles)
-    {
-        std::cout << "GPU state roles after first transition: CurrentState buffer="
-                  << gpuMemoryManager.Get(BufferRole::CurrentState).Handle()
-                  << ", NextState buffer=" << gpuMemoryManager.Get(BufferRole::NextState).Handle()
-                  << std::endl;
-        reportedRoles = true;
-    }
-}
+//     static bool reportedRoles = false;
+//     if (!reportedRoles)
+//     {
+//         std::cout << "GPU state roles after first transition: CurrentState buffer="
+//                   << gpuMemoryManager.Get(BufferRole::CurrentState).Handle()
+//                   << ", NextState buffer=" <<
+//                   gpuMemoryManager.Get(BufferRole::NextState).Handle()
+//                   << std::endl;
+//         reportedRoles = true;
+//     }
+// }
 
 void RunBarnesHutStateTransition(GLuint barnesHutShaderProgram, GLuint collisionShaderProgram,
-                                GLuint integrateShaderProgram,
-                                const ComputeUniformLocations &locations, size_t objectCount,
-                                float epsilon, float theta, bool paused, double timeStep,
-                                TrajectoryCsv *trajectory, std::size_t simulationStep)
+                                 GLuint integrateShaderProgram,
+                                 const ComputeUniformLocations &locations, size_t objectCount,
+                                 double epsilon, double theta, bool paused, double timeStep,
+                                 TrajectoryCsv *trajectory, std::size_t simulationStep)
 {
     if (objectCount == 0)
     {
@@ -1687,19 +1680,19 @@ void RunBarnesHutStateTransition(GLuint barnesHutShaderProgram, GLuint collision
             throw std::runtime_error("GPU buffers are unavailable for trajectory export");
         }
         const double rmsRadius = CalculateRmsRadius(
-            objectCount, [&](size_t i) { return glm::vec3(state[i].position); },
+            objectCount, [&](size_t i) { return glm::dvec3(state[i].position); },
             [&](size_t i) { return physical[i].massDensity.x; });
         for (size_t i = 0; i < objectCount; ++i)
         {
-            trajectory->WriteObject(simulationStep, timeStep, i, glm::vec3(state[i].position),
-                                    glm::vec3(state[i].velocity),
-                                    glm::vec3(acceleration[i].acceleration),
+            trajectory->WriteObject(simulationStep, timeStep, i, glm::dvec3(state[i].position),
+                                    glm::dvec3(state[i].velocity),
+                                    glm::dvec3(acceleration[i].acceleration),
                                     physical[i].massDensity.x, rmsRadius);
         }
         trajectory->FinishStep();
     }
     RunCollisionCompute(collisionShaderProgram, locations, objectCount);
-    RunIntegration(integrateShaderProgram, locations, objectCount, paused, timeStep);
+    RunIntegration(integrateShaderProgram, locations, objectCount, paused, timeStep, epsilon);
     gpuMemoryManager.SwapCurrentNext();
 
     static bool reportedRoles = false;
@@ -1707,8 +1700,8 @@ void RunBarnesHutStateTransition(GLuint barnesHutShaderProgram, GLuint collision
     {
         std::cout << "GPU Barnes-Hut state roles after first transition: CurrentState buffer="
                   << gpuMemoryManager.Get(BufferRole::CurrentState).Handle()
-                  << ", NextState buffer="
-                  << gpuMemoryManager.Get(BufferRole::NextState).Handle() << std::endl;
+                  << ", NextState buffer=" << gpuMemoryManager.Get(BufferRole::NextState).Handle()
+                  << std::endl;
         reportedRoles = true;
     }
 }
@@ -1745,8 +1738,7 @@ void RunGridCompute(GLuint computeShaderProgram, const ComputeUniformLocations &
         }
         catch (const std::exception &error)
         {
-            std::cerr << "Grid deformation debug validation failed: " << error.what()
-                      << std::endl;
+            std::cerr << "Grid deformation debug validation failed: " << error.what() << std::endl;
             throw;
         }
         gridValidated = true;
@@ -1768,7 +1760,7 @@ void Cleanup(const ShaderPrograms &shaderPrograms)
     glDeleteProgram(shaderPrograms.barnesHutCompute);
     glDeleteProgram(shaderPrograms.collisionCompute);
     glDeleteProgram(shaderPrograms.objectRendering);
-    glDeleteProgram(shaderPrograms.nbodyCompute);
+    // glDeleteProgram(shaderPrograms.nbodyCompute);
     glDeleteProgram(shaderPrograms.integrateCompute);
 
     objs.clear();
@@ -1943,7 +1935,7 @@ void MouseButtonCallback(GLFWwindow *window, int button, int action, int mods)
     {
         if (action == GLFW_PRESS)
         {
-            objs.emplace_back(glm::vec3(0.0, 0.0, 0.0), glm::vec3(0.0f, 0.0f, 0.0f), initMass);
+            objs.emplace_back(glm::dvec3(0.0, 0.0, 0.0), glm::dvec3(0.0f, 0.0f, 0.0f), initMass);
             objs.back().initializing = true;
         }
         if (action == GLFW_RELEASE && !objs.empty())
@@ -2091,31 +2083,31 @@ std::vector<unsigned int> CreateGridIndices(int divisions)
     return indices;
 }
 
-std::vector<Object> CreateRandomOrbiters(int count, const glm::vec3 &center, float centralMass)
+std::vector<Object> CreateRandomOrbiters(int count, const glm::dvec3 &center, double centralMass)
 {
     (void)centralMass;
     std::mt19937 rng(123);
-    std::uniform_real_distribution<float> radiusDist(4000.0f, 12000.0f);
-    std::uniform_real_distribution<float> angleDist(0.0f, 2.0f * glm::pi<float>());
-    std::uniform_real_distribution<float> massDist(1.0e20f, 3.0e23f);
-    std::uniform_real_distribution<float> speedDist(120.0f, 260.0f);
-    std::uniform_real_distribution<float> tiltDist(-0.15f, 0.15f);
+    std::uniform_real_distribution<double> radiusDist(4000.0, 12000.0);
+    std::uniform_real_distribution<double> angleDist(0.0, 2.0 * glm::pi<double>());
+    std::uniform_real_distribution<double> massDist(1.0e20, 3.0e23);
+    std::uniform_real_distribution<double> speedDist(120.0, 260.0);
+    std::uniform_real_distribution<double> tiltDist(-0.15, 0.15);
 
     std::vector<Object> generated;
     generated.reserve(count);
 
     for (int i = 0; i < count; ++i)
     {
-        float radius = radiusDist(rng);
-        float angle = angleDist(rng);
-        float tilt = tiltDist(rng);
-        float orbitalSpeed = speedDist(rng);
+        double radius = radiusDist(rng);
+        double angle = angleDist(rng);
+        double tilt = tiltDist(rng);
+        double orbitalSpeed = speedDist(rng);
 
-        glm::vec3 position(center.x + radius * std::cos(angle), center.y + radius * tilt,
-                           center.z + radius * std::sin(angle));
-        glm::vec3 velocity(-std::sin(angle) * orbitalSpeed, 0.0f, std::cos(angle) * orbitalSpeed);
+        glm::dvec3 position(center.x + radius * std::cos(angle), center.y + radius * tilt,
+                            center.z + radius * std::sin(angle));
+        glm::dvec3 velocity(-std::sin(angle) * orbitalSpeed, 0.0f, std::cos(angle) * orbitalSpeed);
 
-        float mass = massDist(rng);
+        double mass = massDist(rng);
         generated.emplace_back(position, velocity, mass, 3344.0f);
         generated.back().color =
             glm::vec4(0.2f + 0.8f * static_cast<float>((i * 7) % 5) / 4.0f,
@@ -2149,14 +2141,14 @@ std::vector<Object> CreateObjects(const std::string &objectFilePath, int randomO
 
             std::stringstream values(line);
             char separator = 0;
-            float positionX = 0.0f;
-            float positionY = 0.0f;
-            float positionZ = 0.0f;
-            float velocityX = 0.0f;
-            float velocityY = 0.0f;
-            float velocityZ = 0.0f;
-            float mass = 0.0f;
-            float density = 3344.0f;
+            double positionX = 0.0;
+            double positionY = 0.0;
+            double positionZ = 0.0;
+            double velocityX = 0.0;
+            double velocityY = 0.0;
+            double velocityZ = 0.0;
+            double mass = 0.0;
+            double density = 3344.0;
 
             if (!(values >> positionX >> separator && separator == ',' &&
                   values >> positionY >> separator && separator == ',' &&
@@ -2170,15 +2162,15 @@ std::vector<Object> CreateObjects(const std::string &objectFilePath, int randomO
                                          std::to_string(lineNumber) + " in " + objectFilePath);
             }
 
-            loadedObjects.emplace_back(glm::vec3(positionX, positionY, positionZ),
-                                       glm::vec3(velocityX, velocityY, velocityZ), mass, density);
+            loadedObjects.emplace_back(glm::dvec3(positionX, positionY, positionZ),
+                                       glm::dvec3(velocityX, velocityY, velocityZ), mass, density);
         }
         return loadedObjects;
     }
 
     std::vector<Object> defaultObjects = {
-        Object(glm::vec3(3844, 0, 0), glm::vec3(0, 0, 228), 7.34767309e22f, 3344),
-        Object(glm::vec3(0, 0, 0), glm::vec3(0, 0, 0), 5.97219e24f, 5515)};
+        Object(glm::dvec3(3844, 0, 0), glm::dvec3(0, 0, 228), 7.34767309e22, 3344),
+        Object(glm::dvec3(0, 0, 0), glm::dvec3(0, 0, 0), 5.97219e24, 5515)};
     auto randomBodies =
         CreateRandomOrbiters(randomObjectCount, glm::vec3(0.0f, 0.0f, 0.0f), 5.97219e24f);
     defaultObjects.insert(defaultObjects.end(), randomBodies.begin(), randomBodies.end());
@@ -2198,8 +2190,8 @@ std::vector<Object> LoadObjectsFromInputFile(const std::string &objectFilePath)
         throw std::runtime_error("Object input file contains no object rows: " + objectFilePath);
     }
 
-    std::cout << "Loaded " << loadedObjects.size() << " objects from input file: "
-              << objectFilePath << std::endl;
+    std::cout << "Loaded " << loadedObjects.size() << " objects from input file: " << objectFilePath
+              << std::endl;
     return loadedObjects;
 }
 

@@ -10,7 +10,7 @@ constexpr const char *kObjectInputFilePath = "input/default_objects.csv";
 
 int main() try
 {
-    float epsilon = 10.0f;
+    double epsilon = 10.0;
 
     // Initialize OpenGL resources.
     ShaderPrograms shaderPrograms;

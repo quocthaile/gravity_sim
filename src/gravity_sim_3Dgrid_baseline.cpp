@@ -180,31 +180,31 @@ std::vector<float> CreateGridVertices(float size, int divisions, const std::vect
 GLuint gridVAO, gridVBO; // 100x100 grid with 10 divisions
 
 // Tạo random object
-std::vector<Object> CreateRandomOrbiters(int count, const glm::vec3 &center, float centralMass)
+std::vector<Object> CreateRandomOrbiters(int count, const glm::dvec3 &center, double centralMass)
 {
     (void)centralMass;
     std::mt19937 rng(123);
-    std::uniform_real_distribution<float> radiusDist(4000.0f, 12000.0f);
-    std::uniform_real_distribution<float> angleDist(0.0f, 2.0f * glm::pi<float>());
-    std::uniform_real_distribution<float> massDist(1.0e20f, 3.0e23f);
-    std::uniform_real_distribution<float> speedDist(120.0f, 260.0f);
-    std::uniform_real_distribution<float> tiltDist(-0.15f, 0.15f);
+    std::uniform_real_distribution<double> radiusDist(4000.0, 12000.0);
+    std::uniform_real_distribution<double> angleDist(0.0, 2.0 * glm::pi<double>());
+    std::uniform_real_distribution<double> massDist(1.0e20, 3.0e23);
+    std::uniform_real_distribution<double> speedDist(120.0, 260.0);
+    std::uniform_real_distribution<double> tiltDist(-0.15, 0.15);
 
     std::vector<Object> generated;
     generated.reserve(count);
 
     for (int i = 0; i < count; ++i)
     {
-        float radius = radiusDist(rng);
-        float angle = angleDist(rng);
-        float tilt = tiltDist(rng);
-        float orbitalSpeed = speedDist(rng);
+        double radius = radiusDist(rng);
+        double angle = angleDist(rng);
+        double tilt = tiltDist(rng);
+        double orbitalSpeed = speedDist(rng);
 
-        glm::vec3 position(center.x + radius * std::cos(angle), center.y + radius * tilt,
-                           center.z + radius * std::sin(angle));
-        glm::vec3 velocity(-std::sin(angle) * orbitalSpeed, 0.0f, std::cos(angle) * orbitalSpeed);
+        glm::dvec3 position(center.x + radius * std::cos(angle), center.y + radius * tilt,
+                            center.z + radius * std::sin(angle));
+        glm::dvec3 velocity(-std::sin(angle) * orbitalSpeed, 0.0f, std::cos(angle) * orbitalSpeed);
 
-        float mass = massDist(rng);
+        double mass = massDist(rng);
         generated.emplace_back(position, velocity, mass, 3344.0f);
         generated.back().color =
             glm::vec4(0.2f + 0.8f * static_cast<float>((i * 7) % 5) / 4.0f,
@@ -238,14 +238,14 @@ std::vector<Object> CreateObjects(const std::string &objectFilePath, int randomO
 
             std::stringstream values(line);
             char separator = 0;
-            float positionX = 0.0f;
-            float positionY = 0.0f;
-            float positionZ = 0.0f;
-            float velocityX = 0.0f;
-            float velocityY = 0.0f;
-            float velocityZ = 0.0f;
-            float mass = 0.0f;
-            float density = 3344.0f;
+            double positionX = 0.0;
+            double positionY = 0.0;
+            double positionZ = 0.0;
+            double velocityX = 0.0;
+            double velocityY = 0.0;
+            double velocityZ = 0.0;
+            double mass = 0.0;
+            double density = 3344.0;
 
             if (!(values >> positionX >> separator && separator == ',' &&
                   values >> positionY >> separator && separator == ',' &&
@@ -259,15 +259,15 @@ std::vector<Object> CreateObjects(const std::string &objectFilePath, int randomO
                                          std::to_string(lineNumber) + " in " + objectFilePath);
             }
 
-            loadedObjects.emplace_back(glm::vec3(positionX, positionY, positionZ),
-                                       glm::vec3(velocityX, velocityY, velocityZ), mass, density);
+            loadedObjects.emplace_back(glm::dvec3(positionX, positionY, positionZ),
+                                       glm::dvec3(velocityX, velocityY, velocityZ), mass, density);
         }
         return loadedObjects;
     }
 
     std::vector<Object> defaultObjects = {
-        Object(glm::vec3(3844, 0, 0), glm::vec3(0, 0, 228), 7.34767309e22f, 3344),
-        Object(glm::vec3(0, 0, 0), glm::vec3(0, 0, 0), 5.97219e24f, 5515)};
+        Object(glm::dvec3(3844, 0, 0), glm::dvec3(0, 0, 228), 7.34767309e22, 3344),
+        Object(glm::dvec3(0, 0, 0), glm::dvec3(0, 0, 0), 5.97219e24, 5515)};
     auto randomBodies =
         CreateRandomOrbiters(randomObjectCount, glm::vec3(0.0f, 0.0f, 0.0f), 5.97219e24f);
     defaultObjects.insert(defaultObjects.end(), randomBodies.begin(), randomBodies.end());
@@ -445,7 +445,8 @@ int main()
                         {
                             glm::vec3 direction(dx / distance, dy / distance, dz / distance);
                             distance *= 1000;
-                            double Gforce = (G * obj.mass * obj2.mass) / (distance * distance);
+                            const double epsilon = 10.0;
+                            double Gforce = (G * obj.mass * obj2.mass) / ((distance * distance) + epsilon * epsilon);
 
                             float acc1 = Gforce / obj.mass;
                             const glm::vec3 acc = direction * acc1;
