@@ -137,7 +137,7 @@ struct MassAggregationValidation
 
 MassAggregationValidation ValidateMassAggregation(std::size_t objectCount);
 void RunBarnesHutCompute(GLuint computeShaderProgram, const ComputeUniformLocations &locations,
-                         size_t objectCount, double epsilon, float theta);
+                         size_t objectCount, double epsilon, double theta);
 void RunCollisionCompute(GLuint computeShaderProgram, const ComputeUniformLocations &locations,
                          size_t objectCount);
 // void RunNBodyCompute(GLuint computeShaderProgram, const ComputeUniformLocations &locations,
@@ -151,7 +151,7 @@ void RunObjectStateSync(GLFWwindow *window, size_t &objectCount);
 void RunBarnesHutStateTransition(GLuint barnesHutShaderProgram, GLuint collisionShaderProgram,
                                 GLuint integrateShaderProgram,
                                 const ComputeUniformLocations &locations, size_t objectCount,
-                                double epsilon, float theta, bool paused, double timeStep,
+                                double epsilon, double theta, bool paused, double timeStep,
                                 TrajectoryCsv *trajectory, std::size_t simulationStep);
 void RunGridCompute(GLuint computeShaderProgram, const ComputeUniformLocations &locations,
                     size_t objectCount);

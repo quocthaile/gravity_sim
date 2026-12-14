@@ -1,50 +1,56 @@
 #pragma once
-#include <iostream>
-#include <limits>
+
+#include <GLFW/glfw3.h>
+
+using ModeFunction = int (*)(GLFWwindow*);
 
 // Hiển thị menu và điều hướng đến chế độ được chọn.
-inline void RunMode(
-    void (*PerformanceBenchmark)(),
-    void (*AccuracyBenchmark)(),
-    void (*NormalSimulation)()
+inline int RunMode( GLFWwindow* window,
+    ModeFunction PerformanceBenchmark,
+    ModeFunction AccuracyBenchmark,
+    ModeFunction NormalSimulation
 ) {
-    int choice;
+    
+    glfwSetWindowTitle(window, "Gravity Simulation | 1: Performance | 2: Accuracy | 3: Normal Simulation");
+    glfwSetInputMode(window, GLFW_STICKY_KEYS, GLFW_TRUE);
 
-    while (true) {
-        std::cout << "1. Performance Benchmark\n";
-        std::cout << "2. Accuracy Benchmark\n";
-        std::cout << "3. Normal Simulation\n";
-        std::cout << "Select mode: ";
+    ModeFunction selected = nullptr;
+    const char* title = nullptr;
 
-        if (std::cin >> choice) {
+    while (!glfwWindowShouldClose(window) && selected == nullptr) {
+        
+        glfwWaitEvents();
+        if (glfwWindowShouldClose(window)) {
             break;
         }
 
-        // Xử lý trường hợp người dùng nhập ký tự không phải số.
-        std::cin.clear();
-        std::cin.ignore(
-            std::numeric_limits<std::streamsize>::max(),
-            '\n'
-        );
+        if (glfwGetKey(window, GLFW_KEY_1) == GLFW_PRESS)
+        {
+            selected = PerformanceBenchmark;
+            title = "Gravity Sim | Performance";
+        }
 
-        std::cout << "Invalid input. Please enter 1, 2 or 3.\n";
+        if (glfwGetKey(window, GLFW_KEY_2) == GLFW_PRESS)
+        {
+            selected = AccuracyBenchmark;
+            title = "Gravity Sim | Accuracy";
+        }
+
+        if (glfwGetKey(window, GLFW_KEY_3) == GLFW_PRESS)
+        {
+            selected = NormalSimulation;
+            title = "Gravity Sim | Normal Simulation";
+        }
+    
     }
 
-    switch (choice) {
-        case 1:
-            PerformanceBenchmark();
-            break;
-
-        case 2:
-            AccuracyBenchmark();
-            break;
-
-        case 3:
-            NormalSimulation();
-            break;
-
-        default:
-            std::cout << "Invalid mode selection.\n";
-            break;
+    glfwSetInputMode(window, GLFW_STICKY_KEYS, GLFW_FALSE);
+    if (selected == nullptr)
+    {
+        glfwTerminate();
+        return 0;
     }
+
+    glfwSetWindowTitle(window, title);
+    return selected(window);
 }
