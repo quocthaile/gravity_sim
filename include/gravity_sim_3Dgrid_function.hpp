@@ -171,7 +171,7 @@ void DrawGrid(GLuint renderingShaderProgram, GLuint gridVAO, size_t indexCount,
 void DrawObjects(GLuint objectRenderingShaderProgram, const std::vector<Object> &objects);
 std::vector<float> CreateGridVertices(float size, int divisions);
 std::vector<unsigned int> CreateGridIndices(int divisions);
-std::vector<Object> CreateRandomOrbiters(int count, const glm::vec3 &center, float centralMass);
+std::vector<Object> CreateRandomOrbiters(int count, const glm::dvec3 &center, double centralMass);
 std::vector<Object> CreateObjects(const std::string &objectFilePath = {},
                                   int randomObjectCount = 0);
 std::vector<Object> LoadObjectsFromInputFile(const std::string &objectFilePath);

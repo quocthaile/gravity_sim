@@ -1,6 +1,6 @@
 #version 440 core
 
-layout(location = 0) in vec3 localPosition;
+layout(location = 0) in dvec3 localPosition;
 
 struct ObjectState
 {
@@ -29,7 +29,7 @@ out vec4 vertexColor;
 void main()
 {
     uint objectIndex = uint(gl_InstanceID);
-    vec3 worldPosition = currentState[objectIndex].position.xyz +
+    dvec3 worldPosition = currentState[objectIndex].position.xyz +
                          localPosition * radiusRs[objectIndex].x;
     vertexColor = objectColors[objectIndex];
     gl_Position = projection * view * vec4(worldPosition, 1.0);

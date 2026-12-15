@@ -50,7 +50,7 @@ class FramePerformance
     }
 
     // Call once per independent run. Warm-up counts completed simulation steps.
-    void BeginBenchmark(std::size_t warmupSteps = 1000, std::size_t measuredSteps = 960)
+    void BeginBenchmark(std::size_t warmupSteps = 0, std::size_t measuredSteps = 960)
     {
         EnsureStarted();
         if (benchmarkActive_ || stepActive_ || activeGpuQueries_ != 0)

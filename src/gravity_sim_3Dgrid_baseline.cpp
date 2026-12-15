@@ -1,3 +1,5 @@
+#include "frame_performance.hpp"
+#include "Modes.hpp"
 #include "trajectory_csv.hpp"
 #include <GL/glew.h>
 #include <GLFW/glfw3.h>
@@ -292,9 +294,10 @@ static std::vector<Object> LoadObjectsFromInputFile(const std::string &objectFil
     return loadedObjects;
 }
 
-int main()
+int RunSimulation(GLFWwindow *window, FramePerformance *performance,
+                  TrajectoryCsv *accuracy) // int main()
 {
-    GLFWwindow *window = StartGLU();
+    // GLFWwindow *window = StartGLU();
     GLuint shaderProgram = CreateShaderProgram(vertexShaderSource, fragmentShaderSource);
 
     GLint modelLoc = glGetUniformLocation(shaderProgram, "model");
@@ -311,7 +314,8 @@ int main()
     glUniformMatrix4fv(projectionLoc, 1, GL_FALSE, glm::value_ptr(projection));
     cameraPos = glm::vec3(0.0f, 1000.0f, 5000.0f);
 
-    auto startObjTime = std::chrono::high_resolution_clock::now();
+    // auto startObjTime = std::chrono::high_resolution_clock::now();
+    const double startObjTime = performance ? glfwGetTime() : 0.0;
     // objs = {
     //     Object(glm::vec3(3844, 0, 0), glm::vec3(0, 0, 228), 7.34767309*pow(10, 22), 3344),
     //     // Object(glm::vec3(-250, 0, 0), glm::vec3(0, -50, 0), 7.34767309*pow(10, 22), 3344),
@@ -324,8 +328,8 @@ int main()
     // }
     // catch (const std::exception &error)
     // {
-    //     std::cerr << "Failed to initialize objects from input file: " << error.what() << std::endl;
-    //     return 1;
+    //     std::cerr << "Failed to initialize objects from input file: " << error.what() <<
+    //     std::endl; return 1;
     // }
 
     objs = CreateObjects({}, 198);
@@ -344,10 +348,14 @@ int main()
         std::cout << "   Density: " << obj.density << std::endl;
     }
 
-    auto endObjTime = std::chrono::high_resolution_clock::now();
-    auto objectCreationDuration =
-        std::chrono::duration_cast<std::chrono::milliseconds>(endObjTime - startObjTime);
-    std::cout << "Object creation time: " << objectCreationDuration.count() << " ms" << std::endl;
+    // auto endObjTime = std::chrono::high_resolution_clock::now();
+    // auto objectCreationDuration =
+    //     std::chrono::duration_cast<std::chrono::milliseconds>(endObjTime - startObjTime);
+    // std::cout << "Object creation time: " << objectCreationDuration.count() << " ms" <<
+    // std::endl;
+
+    if (performance)
+        std::cout << "Object creation time: " << (glfwGetTime() - startObjTime) * 1000.0 << " ms\n";
 
     size_t objectCount = objs.size();
     std::cout << "Initial object count: " << objectCount << std::endl;
@@ -357,19 +365,20 @@ int main()
     std::cout << "Earth radius: " << objs[1].radius << std::endl;
     std::cout << "Moon radius: " << objs[0].radius << std::endl;
 
-    int frameCount = 0;
-    double fps = 0.0;
-    double frameTime = 0.0;
-    std::cout << "Starting main loop..." << std::endl;
-    auto startLoopTime = std::chrono::high_resolution_clock::now();
-    constexpr double measurementDuration = 10.0;
-    const auto numSteps = static_cast<std::size_t>(measurementDuration / dt);
+    const auto numSteps = accuracy ? static_cast<std::size_t>(10.0 / dt) : 0;
+
     std::size_t simulationStep = 0;
-    TrajectoryCsv trajectory("baseline_accuracy");
-    int numofFrames = 0;
+
+    lastFrame = static_cast<double>(glfwGetTime());
+
+    if (performance)
+    {
+        performance->Begin();
+    }
     while (!glfwWindowShouldClose(window) && running == true)
     {
-        std::cout << "Frame: " << numofFrames << ", Delta Time: " << deltaTime << " s" << std::endl;
+        // std::cout << "Frame: " << numofFrames << ", Delta Time: " << deltaTime << " s" <<
+        // std::endl;
         float currentFrame = glfwGetTime();
         deltaTime = currentFrame - lastFrame;
         lastFrame = currentFrame;
@@ -401,25 +410,33 @@ int main()
         glUseProgram(shaderProgram);
         glUniform4f(objectColorLoc, 1.0f, 1.0f, 1.0f,
                     0.25f); // White color with 50% transparency for the grid
-        auto startGridTime = std::chrono::high_resolution_clock::now();
+        // auto startGridTime = std::chrono::high_resolution_clock::now();
+        const double startGridTime = performance ? glfwGetTime() : 0.0;
+
         gridVertices = CreateGridVertices(100000.0f, 50, objs);
         glBindBuffer(GL_ARRAY_BUFFER, gridVBO);
         glBufferData(GL_ARRAY_BUFFER, gridVertices.size() * sizeof(float), gridVertices.data(),
                      GL_DYNAMIC_DRAW);
         DrawGrid(shaderProgram, gridVAO, gridVertices.size());
         auto endGridTime = std::chrono::high_resolution_clock::now();
-        std::cout << "Grid rendering time: "
-                  << std::chrono::duration_cast<std::chrono::milliseconds>(endGridTime -
-                                                                           startGridTime)
-                         .count()
-                  << " ms" << std::endl;
+        // std::cout << "Grid rendering time: "
+        //           << std::chrono::duration_cast<std::chrono::milliseconds>(endGridTime -
+        //                                                                    startGridTime)
+        //                  .count()
+        //           << " ms" << std::endl;
 
-        // Draw the triangle
-        auto startNBodyTime = std::chrono::high_resolution_clock::now();
+        // // Draw the triangle
+        // auto startNBodyTime = std::chrono::high_resolution_clock::now();
+        const double startNBodyTime = performance ? glfwGetTime() : 0.0;
+
         // double dt[5] = { 1.0/47.0, 1.0 / 94.0, 1.0 / 188.0, 1.0 / 376.0, 1.0 / 752.0 };
 
         // Compute all accelerations from the same state before updating any object.
-        std::vector<glm::vec3> accelerations(objs.size(), glm::vec3(0.0f));
+        // std::vector<glm::vec3> accelerations(objs.size(), glm::vec3(0.0f));
+        const bool record = accuracy && !pause && !objs.empty();
+        std::vector<glm::vec3> accelerations;
+        if (record)
+            accelerations.assign(objs.size(), glm::vec3(0.0f));
         std::vector<glm::vec3> nextVelocities;
         nextVelocities.reserve(objs.size());
         for (const auto &obj : objs)
@@ -446,11 +463,16 @@ int main()
                             glm::vec3 direction(dx / distance, dy / distance, dz / distance);
                             distance *= 1000;
                             const double epsilon = 10.0;
-                            double Gforce = (G * obj.mass * obj2.mass) / ((distance * distance) + epsilon * epsilon);
+                            double Gforce = (G * obj.mass * obj2.mass) /
+                                            ((distance * distance) + epsilon * epsilon);
 
                             float acc1 = Gforce / obj.mass;
                             const glm::vec3 acc = direction * acc1;
-                            accelerations[i] += acc;
+                            // accelerations[i] += acc;
+                            if (record)
+                            {
+                                accelerations[i] += acc;
+                            }
                             nextVelocities[i].x += acc.x * dt;
                             nextVelocities[i].y += acc.y * dt;
                             nextVelocities[i].z += acc.z * dt;
@@ -459,18 +481,17 @@ int main()
                     }
                 }
             }
-            if (simulationStep <= numSteps && !objs.empty())
+            if (record)
             {
                 const double rmsRadius = CalculateRmsRadius(
                     objs.size(), [&](size_t i) { return objs[i].position; },
                     [&](size_t i) { return objs[i].mass; });
                 for (size_t i = 0; i < objs.size(); ++i)
                 {
-                    trajectory.WriteObject(simulationStep, dt, i, objs[i].position,
-                                           objs[i].velocity, accelerations[i], objs[i].mass,
-                                           rmsRadius);
+                    accuracy->WriteObject(simulationStep, dt, i, objs[i].position, objs[i].velocity,
+                                          accelerations[i], objs[i].mass, rmsRadius);
                 }
-                trajectory.FinishStep();
+                accuracy->FinishStep();
             }
         }
         for (size_t i = 0; i < objectCount; ++i)
@@ -490,45 +511,63 @@ int main()
                 obj.UpdatePos(dt);
             }
 
-            
             glm::mat4 model = glm::mat4(1.0f);
             model = glm::translate(model, obj.position);
             glUniformMatrix4fv(modelLoc, 1, GL_FALSE, glm::value_ptr(model));
             glBindVertexArray(obj.VAO);
             glDrawArrays(GL_TRIANGLES, 0, obj.vertexCount / 3);
         }
+        // if (!pause)
+        // {
+        //     ++simulationStep;
+        // }
+
         if (!pause)
         {
             ++simulationStep;
+
+            if (accuracy && simulationStep > numSteps)
+            {
+                accuracy->Close();
+                accuracy = nullptr;
+            }
         }
 
-        auto endNBodyTime = std::chrono::high_resolution_clock::now();
-        std::cout << "N-body computation time: "
-                  << std::chrono::duration_cast<std::chrono::milliseconds>(endNBodyTime -
-                                                                           startNBodyTime)
-                         .count()
-                  << " ms" << std::endl;
+        // auto endNBodyTime = std::chrono::high_resolution_clock::now();
+        // std::cout << "N-body computation time: "
+        //           << std::chrono::duration_cast<std::chrono::milliseconds>(endNBodyTime -
+        //                                                                    startNBodyTime)
+        //                  .count()
+        //           << " ms" << std::endl;
+
+        const double endNBodyTime = performance ? glfwGetTime() : 0.0;
 
         glfwSwapBuffers(window);
         glfwPollEvents();
 
-        frameCount++;
-        auto CurrentFrameTime = std::chrono::high_resolution_clock::now();
-        auto frameDuration =
-            std::chrono::duration_cast<std::chrono::milliseconds>(CurrentFrameTime - startLoopTime);
-        if (frameDuration.count() >= 1000.0)
+        if (performance)
         {
-            fps = frameCount / (frameDuration.count() / 1000.0);
-            frameTime = 1.0 / fps;
-            std::cout << "Initial object count: " << objectCount << std::endl;
-            std::cout << "FPS: " << fps << std::endl
-                      << "Frame Time: " << frameTime << " s" << std::endl;
-            startLoopTime = CurrentFrameTime;
-            frameCount = 0;
+            performance->EndFrame(startNBodyTime - startGridTime, endNBodyTime - startNBodyTime);
         }
-        numofFrames++;
+        // frameCount++;
+        // auto CurrentFrameTime = std::chrono::high_resolution_clock::now();
+        // auto frameDuration =
+        //     std::chrono::duration_cast<std::chrono::milliseconds>(CurrentFrameTime -
+        //     startLoopTime);
+        // if (frameDuration.count() >= 1000.0)
+        // {
+        //     fps = frameCount / (frameDuration.count() / 1000.0);
+        //     frameTime = 1.0 / fps;
+        //     std::cout << "Initial object count: " << objectCount << std::endl;
+        //     std::cout << "FPS: " << fps << std::endl
+        //               << "Frame Time: " << frameTime << " s" << std::endl;
+        //     startLoopTime = CurrentFrameTime;
+        //     frameCount = 0;
+        // }
+        // numofFrames++;
     }
-    trajectory.Close();
+    // trajectory.Close();
+    if (accuracy) accuracy->Close();
 
     for (auto &obj : objs)
     {
@@ -542,6 +581,40 @@ int main()
     glfwTerminate();
     return 0;
 };
+
+int PerformanceBenchmark(GLFWwindow* window)
+{
+    FramePerformance performance;
+    return RunSimulation(window, &performance, nullptr);
+}
+
+int AccuracyBenchmark(GLFWwindow* window)
+{
+    TrajectoryCsv trajectory("baseline_accuracy");
+    return RunSimulation(window, nullptr, &trajectory);
+}
+
+int NormalSimulation(GLFWwindow* window)
+{
+    return RunSimulation(window, nullptr, nullptr);
+}
+
+int main() try
+{
+    GLFWwindow* window = StartGLU();
+    if (window == nullptr)
+        return 1;
+
+    return RunMode(window, &PerformanceBenchmark,
+                   &AccuracyBenchmark, &NormalSimulation);
+}
+catch (const std::exception& error)
+{
+    std::cerr << "Simulation failed: " << error.what() << '\n';
+    glfwTerminate();
+    return 1;
+}
+
 GLFWwindow *StartGLU()
 {
     if (!glfwInit())
@@ -688,7 +761,7 @@ void keyCallback(GLFWwindow *window, int key, int scancode, int action, int mods
 
     if (glfwGetKey(window, GLFW_KEY_Q) == GLFW_PRESS)
     {
-        glfwTerminate();
+        // glfwTerminate();
         glfwWindowShouldClose(window);
         running = false;
     }

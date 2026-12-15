@@ -1832,7 +1832,7 @@ void KeyCallback(GLFWwindow *window, int key, int scanCode, int action, int mods
 
     if (glfwGetKey(window, GLFW_KEY_Q) == GLFW_PRESS)
     {
-        glfwTerminate();
+        // glfwTerminate();
         glfwWindowShouldClose(window);
         running = false;
     }
