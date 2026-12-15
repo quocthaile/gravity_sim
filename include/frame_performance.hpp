@@ -4,9 +4,12 @@
 #include <GLFW/glfw3.h>
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
+#include <utility>
 
 class FramePerformance
 {
@@ -14,7 +17,13 @@ class FramePerformance
     enum class GpuStage
     {
         Grid,
-        NBody
+        NBody,
+        OctreeBuild,
+        MassAggregation,
+        BarnesHutTraversal,
+        Collision,
+        Integration,
+        Count
     };
 
     // Call after GLEW is initialized and an OpenGL context is current.
@@ -40,23 +49,151 @@ class FramePerformance
                   << "Initial object count: " << objectCount_ << '\n';
     }
 
+    // Call once per independent run. Warm-up counts completed simulation steps.
+    void BeginBenchmark(std::size_t warmupSteps = 1000, std::size_t measuredSteps = 960)
+    {
+        EnsureStarted();
+        if (benchmarkActive_ || stepActive_ || activeGpuQueries_ != 0)
+        {
+            throw std::logic_error("Cannot begin benchmark while a measurement is active");
+        }
+        if (measuredSteps == 0)
+        {
+            throw std::invalid_argument("Benchmark must measure at least one step");
+        }
+        for (GpuQueryPool &pool : gpuQueries_)
+        {
+            CollectGpuResults(pool);
+            for (bool pending : pool.pending)
+            {
+                if (pending)
+                {
+                    throw std::logic_error("Cannot begin benchmark with pending GPU queries");
+                }
+            }
+            pool.benchmarkSeconds = 0.0;
+            pool.benchmarkCount = 0;
+        }
+        warmupSteps_ = warmupSteps;
+        measuredSteps_ = measuredSteps;
+        completedSteps_ = 0;
+        measuredCount_ = 0;
+        stepSeconds_ = 0.0;
+        minStepSeconds_ = std::numeric_limits<double>::infinity();
+        maxStepSeconds_ = 0.0;
+        benchmarkActive_ = true;
+    }
+
+    bool BenchmarkActive() const { return benchmarkActive_; }
+    bool MeasuringStep() const { return stepActive_ && measuringStep_; }
+
+    template <typename Work> void MeasureGpu(GpuStage stage, Work &&work)
+    {
+        EnsureStarted();
+        if (!stepActive_ || !stepUsesGpu_)
+        {
+            throw std::logic_error("GPU measurement requires an active GPU simulation step");
+        }
+        if (!measuringStep_)
+        {
+            std::forward<Work>(work)();
+            return;
+        }
+        if (!BeginGpuTiming(stage))
+        {
+            throw std::runtime_error("No GPU timing query is available for this stage");
+        }
+        try
+        {
+            std::forward<Work>(work)();
+        }
+        catch (...)
+        {
+            EndGpuTiming(stage);
+            throw;
+        }
+        EndGpuTiming(stage);
+    }
+
+    // Set gpuWork for steps that submit GPU simulation work.
+    void BeginSimulationStep(bool gpuWork)
+    {
+        EnsureStarted();
+        if (!benchmarkActive_ || stepActive_ || activeGpuQueries_ != 0)
+        {
+            throw std::logic_error("Cannot begin simulation step in the current state");
+        }
+        stepActive_ = true;
+        measuringStep_ = completedSteps_ >= warmupSteps_;
+        stepUsesGpu_ = gpuWork;
+        if (measuringStep_)
+        {
+            if (gpuWork)
+            {
+                glFinish();
+            }
+            stepStart_ = Clock::now();
+        }
+    }
+
+    void EndSimulationStep()
+    {
+        EnsureStarted();
+        if (!stepActive_ || activeGpuQueries_ != 0)
+        {
+            throw std::logic_error("Cannot end simulation step in the current state");
+        }
+        if (measuringStep_)
+        {
+            if (stepUsesGpu_)
+            {
+                glFinish();
+            }
+            const double seconds = std::chrono::duration<double>(Clock::now() - stepStart_).count();
+            stepSeconds_ += seconds;
+            if (seconds < minStepSeconds_)
+                minStepSeconds_ = seconds;
+            if (seconds > maxStepSeconds_)
+                maxStepSeconds_ = seconds;
+            ++measuredCount_;
+
+            for (GpuQueryPool &pool : gpuQueries_)
+            {
+                CollectGpuResults(pool, stepUsesGpu_);
+            }
+        }
+        ++completedSteps_;
+        stepActive_ = false;
+        measuringStep_ = false;
+        if (measuredCount_ == measuredSteps_)
+        {
+            benchmarkActive_ = false;
+            PrintBenchmark();
+        }
+    }
+
     // Returns false when all asynchronous query slots for this stage are still pending.
     bool BeginGpuTiming(GpuStage stage)
     {
         EnsureStarted();
-        if (activeGpuStage_ != -1)
-        {
-            throw std::logic_error("GPU timing stages cannot be nested");
-        }
-
         GpuQueryPool &pool = GetPool(stage);
+        if (pool.activeQuery != -1)
+        {
+            throw std::logic_error("GPU timing stage is already active");
+        }
+        if (MeasuringStep() && !stepUsesGpu_)
+        {
+            throw std::logic_error("GPU timing requires a GPU simulation step");
+        }
         for (std::size_t i = 0; i < kGpuQueryCount; ++i)
         {
             if (!pool.pending[i])
             {
-                glBeginQuery(GL_TIME_ELAPSED, pool.ids[i]);
+                // Timestamp pairs can overlap; GL_TIME_ELAPSED queries cannot.
+                glQueryCounter(pool.ids[2 * i], GL_TIMESTAMP);
                 pool.activeQuery = static_cast<int>(i);
-                activeGpuStage_ = static_cast<int>(stage);
+                pool.benchmarkPending[i] = MeasuringStep();
+                ++activeGpuQueries_;
                 return true;
             }
         }
@@ -66,25 +203,25 @@ class FramePerformance
     void EndGpuTiming(GpuStage stage)
     {
         EnsureStarted();
-        if (activeGpuStage_ != static_cast<int>(stage))
+        GpuQueryPool &pool = GetPool(stage);
+        if (pool.activeQuery == -1)
         {
             throw std::logic_error("EndGpuTiming does not match the active GPU timing stage");
         }
 
-        GpuQueryPool &pool = GetPool(stage);
-        glEndQuery(GL_TIME_ELAPSED);
-        pool.pending[static_cast<std::size_t>(pool.activeQuery)] = true;
+        const std::size_t index = static_cast<std::size_t>(pool.activeQuery);
+        glQueryCounter(pool.ids[2 * index + 1], GL_TIMESTAMP);
+        pool.pending[index] = true;
         pool.activeQuery = -1;
-        activeGpuStage_ = -1;
+        --activeGpuQueries_;
     }
 
-    void EndFrame(double gridSeconds = 0.0, double nBodySeconds = 0.0,
-                  double deltaSeconds = 0.0)
+    void EndFrame(double gridSeconds = 0.0, double nBodySeconds = 0.0, double deltaSeconds = 0.0)
     {
         EnsureStarted();
-        if (activeGpuStage_ != -1)
+        if (activeGpuQueries_ != 0 || stepActive_)
         {
-            throw std::logic_error("EndFrame called while GPU timing is active");
+            throw std::logic_error("EndFrame called while a measurement is active");
         }
 
         std::cout << "Frame: " << frameIndex_ << ", Delta Time: " << deltaSeconds << " s\n"
@@ -93,8 +230,10 @@ class FramePerformance
         ++frameIndex_;
         ++framesInWindow_;
 
-        CollectGpuResults(gridQueries_);
-        CollectGpuResults(nBodyQueries_);
+        for (GpuQueryPool &pool : gpuQueries_)
+        {
+            CollectGpuResults(pool);
+        }
 
         const double now = glfwGetTime();
         const double elapsed = now - reportStart_;
@@ -114,32 +253,47 @@ class FramePerformance
             std::cout << "unavailable";
         }
         std::cout << "\nFPS: " << fps << "\nFrame Time: " << 1.0 / fps << " s\n";
-        PrintGpuAverage("Grid", gridQueries_);
-        PrintGpuAverage("N-body", nBodyQueries_);
+        PrintGpuAverage("Grid", GetPool(GpuStage::Grid));
+        PrintGpuAverage("N-body", GetPool(GpuStage::NBody));
+        PrintGpuAverage("Octree build", GetPool(GpuStage::OctreeBuild));
+        PrintGpuAverage("Mass aggregation", GetPool(GpuStage::MassAggregation));
+        PrintGpuAverage("Barnes-Hut traversal", GetPool(GpuStage::BarnesHutTraversal));
+        PrintGpuAverage("Collision", GetPool(GpuStage::Collision));
+        PrintGpuAverage("Integration", GetPool(GpuStage::Integration));
         std::cout << std::flush;
 
         reportStart_ = now;
         framesInWindow_ = 0;
-        ResetGpuWindow(gridQueries_);
-        ResetGpuWindow(nBodyQueries_);
+        for (GpuQueryPool &pool : gpuQueries_)
+        {
+            ResetGpuWindow(pool);
+        }
     }
 
     void Shutdown()
     {
-        if (activeGpuStage_ != -1)
+        if (activeGpuQueries_ != 0 || stepActive_)
         {
-            throw std::logic_error("Shutdown called while GPU timing is active");
+            throw std::logic_error("Shutdown called while a measurement is active");
+        }
+        if (benchmarkActive_)
+        {
+            std::cerr << "Benchmark stopped early: " << measuredCount_ << " of " << measuredSteps_
+                      << " measured steps completed\n";
         }
 
         if (gpuQueriesInitialized_)
         {
-            glDeleteQueries(static_cast<GLsizei>(kGpuQueryCount), gridQueries_.ids.data());
-            glDeleteQueries(static_cast<GLsizei>(kGpuQueryCount), nBodyQueries_.ids.data());
-            gridQueries_ = {};
-            nBodyQueries_ = {};
+            const GLsizei queryCount = static_cast<GLsizei>(2 * kGpuQueryCount);
+            for (GpuQueryPool &pool : gpuQueries_)
+            {
+                glDeleteQueries(queryCount, pool.ids.data());
+                pool = {};
+            }
             gpuQueriesInitialized_ = false;
         }
         started_ = false;
+        benchmarkActive_ = false;
     }
 
   private:
@@ -147,28 +301,19 @@ class FramePerformance
 
     struct GpuQueryPool
     {
-        std::array<GLuint, kGpuQueryCount> ids{};
+        std::array<GLuint, 2 * kGpuQueryCount> ids{};
         std::array<bool, kGpuQueryCount> pending{};
+        std::array<bool, kGpuQueryCount> benchmarkPending{};
         int activeQuery = -1;
         double completedSeconds = 0.0;
         std::size_t completedCount = 0;
+        double benchmarkSeconds = 0.0;
+        std::size_t benchmarkCount = 0;
     };
-
-    static int StageIndex(GpuStage stage)
-    {
-        switch (stage)
-        {
-        case GpuStage::Grid:
-            return 0;
-        case GpuStage::NBody:
-            return 1;
-        }
-        throw std::invalid_argument("Unknown GPU timing stage");
-    }
 
     GpuQueryPool &GetPool(GpuStage stage)
     {
-        return StageIndex(stage) == 0 ? gridQueries_ : nBodyQueries_;
+        return gpuQueries_.at(static_cast<std::size_t>(stage));
     }
 
     void InitializeGpuQueries()
@@ -178,28 +323,34 @@ class FramePerformance
             return;
         }
 
-        glGenQueries(static_cast<GLsizei>(kGpuQueryCount), gridQueries_.ids.data());
-        glGenQueries(static_cast<GLsizei>(kGpuQueryCount), nBodyQueries_.ids.data());
-        for (GLuint id : gridQueries_.ids)
+        if ((!GLEW_VERSION_3_3 && !GLEW_ARB_timer_query) || glQueryCounter == nullptr)
         {
-            if (id == 0)
-            {
-                glDeleteQueries(static_cast<GLsizei>(kGpuQueryCount), gridQueries_.ids.data());
-                glDeleteQueries(static_cast<GLsizei>(kGpuQueryCount), nBodyQueries_.ids.data());
-                gridQueries_ = {};
-                nBodyQueries_ = {};
-                throw std::runtime_error("Failed to create GPU timing queries");
-            }
+            throw std::runtime_error("GPU timestamp queries require OpenGL 3.3 or ARB_timer_query");
         }
-        for (GLuint id : nBodyQueries_.ids)
+        GLint timestampBits = 0;
+        glGetQueryiv(GL_TIMESTAMP, GL_QUERY_COUNTER_BITS, &timestampBits);
+        if (timestampBits == 0)
         {
-            if (id == 0)
+            throw std::runtime_error("GPU timestamp queries are not supported");
+        }
+
+        const GLsizei queryCount = static_cast<GLsizei>(2 * kGpuQueryCount);
+
+        for (GpuQueryPool &pool : gpuQueries_)
+        {
+            glGenQueries(queryCount, pool.ids.data());
+            for (GLuint id : pool.ids)
             {
-                glDeleteQueries(static_cast<GLsizei>(kGpuQueryCount), gridQueries_.ids.data());
-                glDeleteQueries(static_cast<GLsizei>(kGpuQueryCount), nBodyQueries_.ids.data());
-                gridQueries_ = {};
-                nBodyQueries_ = {};
-                throw std::runtime_error("Failed to create GPU timing queries");
+                if (id == 0)
+                {
+                    for (GpuQueryPool &allocatedPool : gpuQueries_)
+                    {
+                        glDeleteQueries(queryCount, allocatedPool.ids.data());
+                        allocatedPool = {};
+                    }
+
+                    throw std::runtime_error("Fail to create GPU timing queries");
+                }
             }
         }
         gpuQueriesInitialized_ = true;
@@ -213,7 +364,7 @@ class FramePerformance
         }
     }
 
-    static void CollectGpuResults(GpuQueryPool &pool)
+    static void CollectGpuResults(GpuQueryPool &pool, bool wait = false)
     {
         for (std::size_t i = 0; i < kGpuQueryCount; ++i)
         {
@@ -222,19 +373,59 @@ class FramePerformance
                 continue;
             }
 
-            GLint available = GL_FALSE;
-            glGetQueryObjectiv(pool.ids[i], GL_QUERY_RESULT_AVAILABLE, &available);
+            GLint available = GL_TRUE;
+            if (!wait)
+            {
+                glGetQueryObjectiv(pool.ids[2 * i + 1], GL_QUERY_RESULT_AVAILABLE, &available);
+            }
             if (available == GL_FALSE)
             {
                 continue;
             }
 
-            GLuint64 elapsedNanoseconds = 0;
-            glGetQueryObjectui64v(pool.ids[i], GL_QUERY_RESULT, &elapsedNanoseconds);
-            pool.completedSeconds += static_cast<double>(elapsedNanoseconds) / 1.0e9;
+            GLuint64 startNanoseconds = 0;
+            GLuint64 endNanoseconds = 0;
+            glGetQueryObjectui64v(pool.ids[2 * i], GL_QUERY_RESULT, &startNanoseconds);
+            glGetQueryObjectui64v(pool.ids[2 * i + 1], GL_QUERY_RESULT, &endNanoseconds);
+            if (endNanoseconds < startNanoseconds)
+            {
+                throw std::runtime_error("GPU timestamp counter wrapped during measurement");
+            }
+            const double seconds = static_cast<double>(endNanoseconds - startNanoseconds) / 1.0e9;
+            pool.completedSeconds += seconds;
             ++pool.completedCount;
+            if (pool.benchmarkPending[i])
+            {
+                pool.benchmarkSeconds += seconds;
+                ++pool.benchmarkCount;
+                pool.benchmarkPending[i] = false;
+            }
             pool.pending[i] = false;
         }
+    }
+
+    void PrintBenchmark() const
+    {
+        std::cout << "Benchmark warm-up steps: " << warmupSteps_
+                  << "\nBenchmark measured steps: " << measuredCount_
+                  << "\nSimulation step time (ms): mean=" << stepSeconds_ * 1000.0 / measuredCount_
+                  << ", min=" << minStepSeconds_ * 1000.0
+                  << ", max=" << maxStepSeconds_ * 1000.0 << '\n';
+        const auto print = [](const char *name, const GpuQueryPool &pool) {
+            std::cout << "Benchmark GPU " << name << " (samples=" << pool.benchmarkCount << "): ";
+            if (pool.benchmarkCount == 0)
+                std::cout << "n/a\n";
+            else
+                std::cout << pool.benchmarkSeconds * 1000.0 / pool.benchmarkCount << " ms\n";
+        };
+        print("N-body", gpuQueries_[static_cast<std::size_t>(GpuStage::NBody)]);
+        print("Octree build", gpuQueries_[static_cast<std::size_t>(GpuStage::OctreeBuild)]);
+        print("Mass aggregation", gpuQueries_[static_cast<std::size_t>(GpuStage::MassAggregation)]);
+        print("Barnes-Hut traversal",
+              gpuQueries_[static_cast<std::size_t>(GpuStage::BarnesHutTraversal)]);
+        print("Collision", gpuQueries_[static_cast<std::size_t>(GpuStage::Collision)]);
+        print("Integration", gpuQueries_[static_cast<std::size_t>(GpuStage::Integration)]);
+        std::cout << std::flush;
     }
 
     static void PrintGpuAverage(const char *stageName, const GpuQueryPool &pool)
@@ -262,7 +453,20 @@ class FramePerformance
     bool hasObjectCount_ = false;
     bool started_ = false;
     bool gpuQueriesInitialized_ = false;
-    int activeGpuStage_ = -1;
-    GpuQueryPool gridQueries_;
-    GpuQueryPool nBodyQueries_;
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point stepStart_{};
+    bool benchmarkActive_ = false;
+    bool stepActive_ = false;
+    bool measuringStep_ = false;
+    bool stepUsesGpu_ = false;
+    std::size_t warmupSteps_ = 0;
+    std::size_t measuredSteps_ = 0;
+    std::size_t completedSteps_ = 0;
+    std::size_t measuredCount_ = 0;
+    double stepSeconds_ = 0.0;
+    double minStepSeconds_ = 0.0;
+    double maxStepSeconds_ = 0.0;
+    std::size_t activeGpuQueries_ = 0;
+    static constexpr std::size_t kStageCount = static_cast<std::size_t>(GpuStage::Count);
+    std::array<GpuQueryPool, kStageCount> gpuQueries_{};
 };
