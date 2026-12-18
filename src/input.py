@@ -9,8 +9,8 @@ from pathlib import Path
 
 DEFAULT_OUTPUT = Path(__file__).resolve().parent.parent / "input" / "default_objects.csv"
 DEFAULT_OBJECTS = (
-    (3844, 0, 0, 0, 0, 228, 7.34767309e22, 3344),
-    (0, 0, 0, 0, 0, 0, 5.97219e24, 5515),
+    (600, 0, 0, 0, 0, 105, 1.0e20, 3344),
+    (0, 0, 0, 0, 0, 0, 1.0e23, 5515),
 )
 
 
@@ -24,12 +24,13 @@ def nonnegative_int(value):
 def generate_orbiters(count, seed):
     rng = random.Random(seed)
     density_rng = random.Random(f"{seed}:density")
+    central_mass = 1.0e23
     for _ in range(count):
-        radius = rng.uniform(4000.0, 12000.0)
+        radius = rng.uniform(500.0, 1200.0)
         angle = rng.uniform(0.0, 2.0 * math.pi)
         tilt = rng.uniform(-0.15, 0.15)
-        speed = rng.uniform(120.0, 260.0)
-        mass = rng.uniform(1.0e20, 3.0e23)
+        speed = math.sqrt(6.6743e-11 * central_mass / (radius * 1.0e6))
+        mass = rng.uniform(1.0e18, 2.0e18)
         yield (
             radius * math.cos(angle),
             radius * tilt,
@@ -38,7 +39,7 @@ def generate_orbiters(count, seed):
             0.0,
             math.cos(angle) * speed,
             mass,
-            density_rng.uniform(600.0, 6000.0),
+            density_rng.uniform(0.1, 1.0),
         )
 
 

@@ -12,9 +12,9 @@ layout(std430, binding = 0) readonly buffer CurrentStateBuffer { ObjectState obj
 
 layout(std430, binding = 12) readonly buffer ObjectDerivedBuffer { dvec4 radiusRs[]; };
 
-layout(std430, binding = 4) readonly buffer BaseGridBuffer { dvec4 basePositions[]; };
+layout(std430, binding = 4) readonly buffer BaseGridBuffer { vec4 basePositions[]; };
 
-layout(std430, binding = 5) writeonly buffer DeformedGridBuffer { dvec4 deformedPositions[]; };
+layout(std430, binding = 5) writeonly buffer DeformedGridBuffer { vec4 deformedPositions[]; };
 
 uniform uint u_objectCount;
 uniform uint u_gridWidth;
@@ -30,13 +30,13 @@ void main()
     }
 
     uint gridIndex = z * u_gridWidth + x;
-    dvec3 basePosition = basePositions[gridIndex].xyz;
+    dvec3 basePosition = dvec3(basePositions[gridIndex].xyz);
     double totalDisplacement = 0.0;
     for (uint i = 0; i < u_objectCount; ++i)
     {
         dvec3 objPos = objects[i].position.xyz;
         double objRs = radiusRs[i].y;
-        dvec3 toObject = objPos - basePosition;
+        dvec3 toObject = objPos - dvec3(basePosition);
         double distance_m = length(toObject) * 1000.0;
 
         distance_m = max(distance_m, objRs * 1.0001);

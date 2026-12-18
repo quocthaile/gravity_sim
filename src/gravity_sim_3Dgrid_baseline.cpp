@@ -322,17 +322,17 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
     //     Object(glm::vec3(0, 0, 0), glm::vec3(0, 0, 0), 5.97219*pow(10, 24), 5515),
     // };
 
-    // try
-    // {
-    //     objs = LoadObjectsFromInputFile(kObjectInputFilePath);
-    // }
-    // catch (const std::exception &error)
-    // {
-    //     std::cerr << "Failed to initialize objects from input file: " << error.what() <<
-    //     std::endl; return 1;
-    // }
+    try
+    {
+        objs = LoadObjectsFromInputFile(kObjectInputFilePath);
+    }
+    catch (const std::exception &error)
+    {
+        std::cerr << "Failed to initialize objects from input file: " << error.what() << std::endl;
+        return 1;
+    }
 
-    objs = CreateObjects({}, 198);
+    // objs = CreateObjects({}, 198);
 
     std::cout << "Object list: " << std::endl;
     for (size_t i = 0; i < objs.size(); ++i)
@@ -355,10 +355,7 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
     // std::endl;
 
     if (performance)
-        std::cout << "Object creation time: " << (glfwGetTime() - startObjTime) * 1000.0 << " ms\n";
-
-    size_t objectCount = objs.size();
-    std::cout << "Initial object count: " << objectCount << std::endl;
+        performance->RecordInitialization(glfwGetTime() - startObjTime, objs.size());
 
     std::vector<float> gridVertices = CreateGridVertices(100000.0f, 50, objs);
     CreateVBOVAO(gridVAO, gridVBO, gridVertices.data(), gridVertices.size());
@@ -373,7 +370,9 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
 
     if (performance)
     {
-        performance->Begin();
+        glfwSwapInterval(0);
+        performance->Begin(false);
+        performance->BeginBenchmark(0, 960);
     }
     while (!glfwWindowShouldClose(window) && running == true)
     {
@@ -411,14 +410,12 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
         glUniform4f(objectColorLoc, 1.0f, 1.0f, 1.0f,
                     0.25f); // White color with 50% transparency for the grid
         // auto startGridTime = std::chrono::high_resolution_clock::now();
-        const double startGridTime = performance ? glfwGetTime() : 0.0;
-
         gridVertices = CreateGridVertices(100000.0f, 50, objs);
         glBindBuffer(GL_ARRAY_BUFFER, gridVBO);
         glBufferData(GL_ARRAY_BUFFER, gridVertices.size() * sizeof(float), gridVertices.data(),
                      GL_DYNAMIC_DRAW);
         DrawGrid(shaderProgram, gridVAO, gridVertices.size());
-        auto endGridTime = std::chrono::high_resolution_clock::now();
+        // auto endGridTime = std::chrono::high_resolution_clock::now();
         // std::cout << "Grid rendering time: "
         //           << std::chrono::duration_cast<std::chrono::milliseconds>(endGridTime -
         //                                                                    startGridTime)
@@ -427,7 +424,15 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
 
         // // Draw the triangle
         // auto startNBodyTime = std::chrono::high_resolution_clock::now();
-        const double startNBodyTime = performance ? glfwGetTime() : 0.0;
+        // const double startNBodyTime = performance ? glfwGetTime() : 0.0;
+
+        const bool measure =
+            performance && performance->BenchmarkActive() && !pause && !objs.empty();
+
+        if (measure)
+        {
+            performance->BeginSimulationStep(false);
+        }
 
         // double dt[5] = { 1.0/47.0, 1.0 / 94.0, 1.0 / 188.0, 1.0 / 376.0, 1.0 / 752.0 };
 
@@ -494,7 +499,7 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
                 accuracy->FinishStep();
             }
         }
-        for (size_t i = 0; i < objectCount; ++i)
+        for (size_t i = 0; i < objs.size(); ++i)
         {
             auto &obj = objs[i];
             glUniform4f(objectColorLoc, obj.color.r, obj.color.g, obj.color.b, obj.color.a);
@@ -512,7 +517,8 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
             }
 
             glm::mat4 model = glm::mat4(1.0f);
-            model = glm::translate(model, obj.position);
+            // model = glm::translate(model, obj.position);
+            model = glm::translate(model, glm::vec3(obj.position));
             glUniformMatrix4fv(modelLoc, 1, GL_FALSE, glm::value_ptr(model));
             glBindVertexArray(obj.VAO);
             glDrawArrays(GL_TRIANGLES, 0, obj.vertexCount / 3);
@@ -533,6 +539,11 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
             }
         }
 
+        if (measure)
+        {
+            performance->EndSimulationStep();
+        }
+
         // auto endNBodyTime = std::chrono::high_resolution_clock::now();
         // std::cout << "N-body computation time: "
         //           << std::chrono::duration_cast<std::chrono::milliseconds>(endNBodyTime -
@@ -540,14 +551,12 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
         //                  .count()
         //           << " ms" << std::endl;
 
-        const double endNBodyTime = performance ? glfwGetTime() : 0.0;
-
         glfwSwapBuffers(window);
         glfwPollEvents();
 
         if (performance)
         {
-            performance->EndFrame(startNBodyTime - startGridTime, endNBodyTime - startNBodyTime);
+            performance->EndFrame();
         }
         // frameCount++;
         // auto CurrentFrameTime = std::chrono::high_resolution_clock::now();
@@ -567,7 +576,11 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
         // numofFrames++;
     }
     // trajectory.Close();
-    if (accuracy) accuracy->Close();
+    if (accuracy)
+        accuracy->Close();
+
+    if (performance)
+        performance->Shutdown();
 
     for (auto &obj : objs)
     {
@@ -582,33 +595,30 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
     return 0;
 };
 
-int PerformanceBenchmark(GLFWwindow* window)
+int PerformanceBenchmark(GLFWwindow *window)
 {
     FramePerformance performance;
     return RunSimulation(window, &performance, nullptr);
 }
 
-int AccuracyBenchmark(GLFWwindow* window)
+int AccuracyBenchmark(GLFWwindow *window)
 {
     TrajectoryCsv trajectory("baseline_accuracy");
     return RunSimulation(window, nullptr, &trajectory);
 }
 
-int NormalSimulation(GLFWwindow* window)
-{
-    return RunSimulation(window, nullptr, nullptr);
-}
+int NormalSimulation(GLFWwindow *window) { return RunSimulation(window, nullptr, nullptr); }
 
-int main() try
+int main()
+try
 {
-    GLFWwindow* window = StartGLU();
+    GLFWwindow *window = StartGLU();
     if (window == nullptr)
         return 1;
 
-    return RunMode(window, &PerformanceBenchmark,
-                   &AccuracyBenchmark, &NormalSimulation);
+    return RunMode(window, &PerformanceBenchmark, &AccuracyBenchmark, &NormalSimulation);
 }
-catch (const std::exception& error)
+catch (const std::exception &error)
 {
     std::cerr << "Simulation failed: " << error.what() << '\n';
     glfwTerminate();
@@ -975,7 +985,7 @@ std::vector<float> CreateGridVertices(float size, int divisions, const std::vect
 
         for (const auto &obj : objs)
         {
-            glm::vec3 toObject = obj.GetPos() - vertexPos;
+            glm::vec3 toObject = glm::vec3(obj.GetPos() - vertexPos);
             float distance = glm::length(toObject);
 
             float distance_m = distance * 1000.0f;

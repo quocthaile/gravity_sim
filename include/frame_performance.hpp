@@ -27,16 +27,18 @@ class FramePerformance
     };
 
     // Call after GLEW is initialized and an OpenGL context is current.
-    void Begin()
+    void Begin(bool enableGpuQueries = true)
     {
         if (started_)
         {
             throw std::logic_error("Performance benchmark has already begun");
         }
 
-        InitializeGpuQueries();
+        if (enableGpuQueries)
+            InitializeGpuQueries();
+
         reportStart_ = glfwGetTime();
-        frameIndex_ = 0;
+        // frameIndex_ = 0;
         framesInWindow_ = 0;
         started_ = true;
     }
@@ -216,7 +218,7 @@ class FramePerformance
         --activeGpuQueries_;
     }
 
-    void EndFrame(double gridSeconds = 0.0, double nBodySeconds = 0.0, double deltaSeconds = 0.0)
+    void EndFrame()
     {
         EnsureStarted();
         if (activeGpuQueries_ != 0 || stepActive_)
@@ -224,10 +226,6 @@ class FramePerformance
             throw std::logic_error("EndFrame called while a measurement is active");
         }
 
-        std::cout << "Frame: " << frameIndex_ << ", Delta Time: " << deltaSeconds << " s\n"
-                  << "Grid rendering time: " << gridSeconds * 1000.0 << " ms\n"
-                  << "N-body computation time: " << nBodySeconds * 1000.0 << " ms\n";
-        ++frameIndex_;
         ++framesInWindow_;
 
         for (GpuQueryPool &pool : gpuQueries_)
@@ -252,7 +250,7 @@ class FramePerformance
         {
             std::cout << "unavailable";
         }
-        std::cout << "\nFPS: " << fps << "\nFrame Time: " << 1.0 / fps << " s\n";
+        std::cout << "\nFPS: " << fps << "\nFrame time: " << 1000.0 / fps << " ms\n";
         PrintGpuAverage("Grid", GetPool(GpuStage::Grid));
         PrintGpuAverage("N-body", GetPool(GpuStage::NBody));
         PrintGpuAverage("Octree build", GetPool(GpuStage::OctreeBuild));
@@ -409,14 +407,14 @@ class FramePerformance
         std::cout << "Benchmark warm-up steps: " << warmupSteps_
                   << "\nBenchmark measured steps: " << measuredCount_
                   << "\nSimulation step time (ms): mean=" << stepSeconds_ * 1000.0 / measuredCount_
-                  << ", min=" << minStepSeconds_ * 1000.0
-                  << ", max=" << maxStepSeconds_ * 1000.0 << '\n';
-        const auto print = [](const char *name, const GpuQueryPool &pool) {
-            std::cout << "Benchmark GPU " << name << " (samples=" << pool.benchmarkCount << "): ";
+                  << ", min=" << minStepSeconds_ * 1000.0 << ", max=" << maxStepSeconds_ * 1000.0
+                  << '\n';
+        const auto print = [](const char *name, const GpuQueryPool &pool)
+        {
             if (pool.benchmarkCount == 0)
-                std::cout << "n/a\n";
-            else
-                std::cout << pool.benchmarkSeconds * 1000.0 / pool.benchmarkCount << " ms\n";
+                return;
+            std::cout << "Benchmark GPU " << name << " (samples=" << pool.benchmarkCount
+                      << "): " << pool.benchmarkSeconds * 1000.0 / pool.benchmarkCount << " ms\n";
         };
         print("N-body", gpuQueries_[static_cast<std::size_t>(GpuStage::NBody)]);
         print("Octree build", gpuQueries_[static_cast<std::size_t>(GpuStage::OctreeBuild)]);
@@ -430,12 +428,9 @@ class FramePerformance
 
     static void PrintGpuAverage(const char *stageName, const GpuQueryPool &pool)
     {
-        std::cout << "GPU " << stageName << " time: ";
         if (pool.completedCount == 0)
-        {
-            std::cout << "n/a\n";
             return;
-        }
+        std::cout << "GPU " << stageName << " time: ";
         std::cout << 1000.0 * pool.completedSeconds / static_cast<double>(pool.completedCount)
                   << " ms\n";
     }
@@ -447,7 +442,6 @@ class FramePerformance
     }
 
     double reportStart_ = 0.0;
-    std::size_t frameIndex_ = 0;
     std::size_t framesInWindow_ = 0;
     std::size_t objectCount_ = 0;
     bool hasObjectCount_ = false;
@@ -470,3 +464,12 @@ class FramePerformance
     static constexpr std::size_t kStageCount = static_cast<std::size_t>(GpuStage::Count);
     std::array<GpuQueryPool, kStageCount> gpuQueries_{};
 };
+
+template <typename Work>
+void RunGpuStage(FramePerformance *timer, FramePerformance::GpuStage stage, Work work)
+{
+    if (timer)
+        timer->MeasureGpu(stage, work);
+    else
+        work();
+}

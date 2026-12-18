@@ -32,43 +32,41 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
 
     const double startTime = performance ? glfwGetTime() : 0.0;
 
-    // try
-    // {
-    //     objs = LoadObjectsFromInputFile(kObjectInputFilePath);
-    // }
-    // catch (const std::exception &error)
-    // {
-    //     std::cerr << "Failed to initialize objects from input file: " << error.what() <<
-    //     std::endl; return 1;
-    // }
-
-    objs = CreateObjects({}, 198);
-    std::cout << "Object list: " << std::endl;
-    for (size_t i = 0; i < objs.size(); ++i)
+    try
     {
-        const Object &obj = objs[i];
-        std::cout << "Object " << i + 1 << ":";
-        std::cout << "   Mass: " << obj.mass << std::endl;
-        std::cout << "   Radius: " << obj.radius << std::endl;
-        std::cout << "   Position: " << obj.position.x << ", " << obj.position.y << ", "
-                  << obj.position.z << std::endl;
-        std::cout << "   Velocity: " << obj.velocity.x << ", " << obj.velocity.y << ", "
-                  << obj.velocity.z << std::endl;
-        std::cout << "   Density: " << obj.density << std::endl;
+        objs = LoadObjectsFromInputFile(kObjectInputFilePath);
     }
+    catch (const std::exception &error)
+    {
+        std::cerr << "Failed to initialize objects from input file: " << error.what() << std::endl;
+        return 1;
+    }
+
+    // objs = CreateObjects({}, 198);
+    // std::cout << "Object list: " << std::endl;
+    // for (size_t i = 0; i < objs.size(); ++i)
+    // {
+    //     const Object &obj = objs[i];
+    //     std::cout << "Object " << i + 1 << ":";
+    //     std::cout << "   Mass: " << obj.mass << std::endl;
+    //     std::cout << "   Radius: " << obj.radius << std::endl;
+    //     std::cout << "   Position: " << obj.position.x << ", " << obj.position.y << ", "
+    //               << obj.position.z << std::endl;
+    //     std::cout << "   Velocity: " << obj.velocity.x << ", " << obj.velocity.y << ", "
+    //               << obj.velocity.z << std::endl;
+    //     std::cout << "   Density: " << obj.density << std::endl;
+    // }
     // const auto endObjectTime = std::chrono::high_resolution_clock::now();
     // const auto objectCreationDuration =
     //     std::chrono::duration_cast<std::chrono::milliseconds>(endObjectTime - startTime);
     // std::cout << "Object creation time: " << objectCreationDuration.count() << " ms" <<
     // std::endl;
 
-    if (performance)
-    {
-        std::cout << "Object creation time: " << (glfwGetTime() - startTime) * 1000.0 << " ms"
-                  << std::endl;
-    }
-
     size_t objectCount = objs.size();
+    if (performance)
+        performance->RecordInitialization(glfwGetTime() - startTime, objectCount);
+
+    
     std::cout << "Initial object count: " << objectCount << std::endl;
 
     // Create shader programs, then initialize rendering uniforms and camera position.
@@ -130,9 +128,12 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
 
     lastFrame = static_cast<double>(glfwGetTime());
 
+    constexpr bool collectGpuTimestamps = true;
     if (performance)
     {
-        performance->Begin();
+        glfwSwapInterval(0);
+        performance->Begin(collectGpuTimestamps);
+        performance->BeginBenchmark(0, 960);
     }
 
     while (!glfwWindowShouldClose(window) && running == true)
@@ -141,7 +142,7 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
         // std::endl;
 
         // Calculate delta time for smooth motion and physics updates.
-        float currentFrame = glfwGetTime(); // đổi từ float qua double
+        double currentFrame = glfwGetTime(); // đổi từ float qua double
         deltaTime = currentFrame - lastFrame;
         lastFrame = currentFrame;
 
@@ -149,13 +150,49 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
         UpdateCamera(shaderPrograms, uniformLocations, cameraPos);
 
         RunObjectStateSync(window, objectCount);
-        RunOctreeConstruction(shaderPrograms.boundingBoxCompute, shaderPrograms.octreeBuildCompute,
-                              computeUniformLocations, objectCount);
-        RunMassAggregation(shaderPrograms.massAggregationCompute, objectCount, false);
-        RunBarnesHutStateTransition(
-            shaderPrograms.barnesHutCompute, shaderPrograms.collisionCompute,
-            shaderPrograms.integrateCompute, computeUniformLocations, objectCount, epsilon,
-            barnesHutTheta, pause, dt, accuracy, simulationStep);
+
+        const bool measure =
+            performance && performance->BenchmarkActive() && !pause && objectCount > 0;
+        FramePerformance *timer = measure && collectGpuTimestamps ? performance : nullptr;
+        using Stage = FramePerformance::GpuStage;
+
+        if (measure)
+            performance->BeginSimulationStep(true);
+
+        RunGpuStage(timer, Stage::NBody,
+                    [&]
+                    {
+                        RunGpuStage(timer, Stage::OctreeBuild,
+                                    [&]
+                                    {
+                                        RunOctreeConstruction(shaderPrograms.boundingBoxCompute,
+                                                              shaderPrograms.octreeBuildCompute,
+                                                              computeUniformLocations, objectCount);
+                                    });
+                        RunGpuStage(timer, Stage::MassAggregation,
+                                    [&]
+                                    {
+                                        RunMassAggregation(shaderPrograms.massAggregationCompute,
+                                                           objectCount, false);
+                                    });
+                        RunBarnesHutStateTransition(
+                            shaderPrograms.barnesHutCompute, shaderPrograms.collisionCompute,
+                            shaderPrograms.integrateCompute, computeUniformLocations, objectCount,
+                            epsilon, barnesHutTheta, pause, dt, accuracy, simulationStep, timer);
+                    });
+
+        if (measure)
+            performance->EndSimulationStep();
+
+        // RunOctreeConstruction(shaderPrograms.boundingBoxCompute,
+        // shaderPrograms.octreeBuildCompute,
+        //                       computeUniformLocations, objectCount);
+        // RunMassAggregation(shaderPrograms.massAggregationCompute, objectCount, false);
+        // RunBarnesHutStateTransition(
+        //     shaderPrograms.barnesHutCompute, shaderPrograms.collisionCompute,
+        //     shaderPrograms.integrateCompute, computeUniformLocations, objectCount, epsilon,
+        //     barnesHutTheta, pause, dt, accuracy, simulationStep);
+
         // if (!pause)
         // {
         //     ++simulationStep;
@@ -210,38 +247,39 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
     {
         accuracy->Close();
     }
+
+    if (performance)
+        performance->Shutdown();
+
     // Main loop ends when window is closed or running is set to false.
     // Cleanup OpenGL resources and exit.
     Cleanup(shaderPrograms);
     return 0;
 }
-int PerformanceBenchmark(GLFWwindow* window)
+int PerformanceBenchmark(GLFWwindow *window)
 {
     FramePerformance performance;
     return RunSimulation(window, &performance, nullptr);
 }
 
-int AccuracyBenchmark(GLFWwindow* window)
+int AccuracyBenchmark(GLFWwindow *window)
 {
     TrajectoryCsv trajectory("optimized_accuracy");
     return RunSimulation(window, nullptr, &trajectory);
 }
 
-int NormalSimulation(GLFWwindow* window)
-{
-    return RunSimulation(window, nullptr, nullptr);
-}
+int NormalSimulation(GLFWwindow *window) { return RunSimulation(window, nullptr, nullptr); }
 
-int main() try
+int main()
+try
 {
-    GLFWwindow* window = StartGLU();
+    GLFWwindow *window = StartGLU();
     if (window == nullptr)
         return 1;
 
-    return RunMode(window, &PerformanceBenchmark,
-                   &AccuracyBenchmark, &NormalSimulation);
+    return RunMode(window, &PerformanceBenchmark, &AccuracyBenchmark, &NormalSimulation);
 }
-catch (const std::exception& error)
+catch (const std::exception &error)
 {
     std::cerr << "Simulation failed: " << error.what() << '\n';
     glfwTerminate();

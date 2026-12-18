@@ -1,6 +1,6 @@
 #include "gravity_sim_3Dgrid_function.hpp"
 #include "trajectory_csv.hpp"
-
+#include "frame_performance.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -85,8 +85,8 @@ void ValidateOctreeBindings()
 
 // Tolerances for float comparison: absolute for values near zero, relative for large magnitudes
 // (e.g. mass ~1e22) where a fixed absolute epsilon would be meaningless.
-constexpr double kDoubleAbsEpsilon = 1e-6f;
-constexpr double kDoubleRelEpsilon = 1e-5f;
+constexpr double kDoubleAbsEpsilon = 1e-6;
+constexpr double kDoubleRelEpsilon = 1e-5;
 
 bool IsNearlyEqual(double left, double right)
 {
@@ -211,7 +211,7 @@ void InitializeComputeUniformLocations(const ShaderPrograms &programs,
 
 glm::mat4 CreateScenePerspectiveProjection()
 {
-    return glm::perspective(glm::radians(45.0f), 1920.0f / 1080.0f, 0.1f, 750000.0f);
+    return glm::perspective(glm::radians(45.0f), 800.0f / 600.0f, 0.1f, 750000.0f);
 }
 
 void InitializeGridRenderingUniforms(GLuint gridProgram, ShaderUniformLocations &uniformLocations)
@@ -303,7 +303,7 @@ GLFWwindow *StartGLU(bool hidden)
         glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
     }
     // Create a window with the specified dimensions and title.
-    GLFWwindow *window = glfwCreateWindow(1920, 1080, "GRAVITY SIMULATION - 3D GRID", NULL, NULL);
+    GLFWwindow *window = glfwCreateWindow(800, 600, "GRAVITY SIMULATION - 3D GRID", NULL, NULL);
     if (!window)
     {
         std::cerr << "Failed to create GLFW window." << std::endl;
@@ -331,7 +331,7 @@ GLFWwindow *StartGLU(bool hidden)
     PrintComputeLimits();
     // Enable depth testing and set the viewport dimensions.
     glEnable(GL_DEPTH_TEST);
-    glViewport(0, 0, 1920, 1080);
+    glViewport(0, 0, 800, 600);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     return window;
@@ -839,7 +839,7 @@ void ComputePipeline(const std::vector<glm::vec4> &gridVertices)
     ValidateOctreeBindings();
     gpuMemoryManager.Create({BufferRole::BaseGrid, GL_SHADER_STORAGE_BUFFER,
                              GpuStorageMode::GpuResident, CpuAccess::None, MappingMode::None,
-                             sizeof(glm::dvec4), gridVertices.size()});
+                             sizeof(glm::vec4), gridVertices.size()});
     gpuMemoryManager.Upload(BufferRole::BaseGrid, gridVertices.data(),
                             gridVertices.size() * sizeof(glm::vec4), gridVertices.size());
     gpuMemoryManager.Create({BufferRole::DeformedGrid, GL_SHADER_STORAGE_BUFFER,
@@ -1135,7 +1135,7 @@ MassAggregationValidation ValidateMassAggregation(std::size_t objectCount)
     {
         const std::size_t objectIndex = objectIndexById.at(objectId);
         const double mass = physical[objectIndex].massDensity.x;
-        const glm::vec3 position = states[objectIndex].position;
+        const glm::dvec3 position = states[objectIndex].position;
         if (!std::isfinite(mass) || !std::isfinite(position.x) || !std::isfinite(position.y) ||
             !std::isfinite(position.z))
         {
@@ -1256,18 +1256,28 @@ MassAggregationValidation ValidateMassAggregation(std::size_t objectCount)
         referenceMasses[nodeIndex] = massSum;
         referenceCenters[nodeIndex] = centerOfMass;
 
-        const glm::vec4 gpuAggregate = aggregates[nodeIndex].centerMass;
+        const glm::dvec4 gpuAggregate = aggregates[nodeIndex].centerMass;
         if (!std::isfinite(gpuAggregate.x) || !std::isfinite(gpuAggregate.y) ||
             !std::isfinite(gpuAggregate.z) || !std::isfinite(gpuAggregate.w))
         {
             throw std::runtime_error("Mass aggregation produced a non-finite node aggregate");
         }
 
-        const glm::vec3 referenceCenterFloat(centerOfMass);
-        if (!IsNearlyEqual(gpuAggregate.w, static_cast<float>(massSum)) ||
-            !IsNearlyEqual(gpuAggregate.x, referenceCenterFloat.x) ||
-            !IsNearlyEqual(gpuAggregate.y, referenceCenterFloat.y) ||
-            !IsNearlyEqual(gpuAggregate.z, referenceCenterFloat.z))
+        // const glm::vec3 referenceCenterFloat(centerOfMass);
+        // if (!IsNearlyEqual(gpuAggregate.w, static_cast<float>(massSum)) ||
+        //     !IsNearlyEqual(gpuAggregate.x, referenceCenterFloat.x) ||
+        //     !IsNearlyEqual(gpuAggregate.y, referenceCenterFloat.y) ||
+        //     !IsNearlyEqual(gpuAggregate.z, referenceCenterFloat.z))
+        // {
+        //     throw std::runtime_error("GPU mass or center of mass differs at Octree node " +
+        //                              std::to_string(nodeIndex));
+        // }
+
+        if (!IsNearlyEqual(gpuAggregate.w, massSum) ||
+            !IsNearlyEqual(gpuAggregate.x, centerOfMass.x) ||
+            !IsNearlyEqual(gpuAggregate.y, centerOfMass.y) ||
+            !IsNearlyEqual(gpuAggregate.z, centerOfMass.z))
+
         {
             throw std::runtime_error("GPU mass or center of mass differs at Octree node " +
                                      std::to_string(nodeIndex));
@@ -1303,8 +1313,9 @@ MassAggregationValidation ValidateMassAggregation(std::size_t objectCount)
     {
         throw std::runtime_error("Octree object partition does not match active object IDs");
     }
-    if (!IsNearlyEqual(static_cast<float>(referenceMasses[rootIndex]),
-                       static_cast<float>(expectedTotalMass)))
+    // if (!IsNearlyEqual(static_cast<float>(referenceMasses[rootIndex]),
+    //                    static_cast<float>(expectedTotalMass)))
+    if (!IsNearlyEqual(referenceMasses[rootIndex], expectedTotalMass))
     {
         throw std::runtime_error("Octree root reference mass differs from total object mass");
     }
@@ -1340,7 +1351,7 @@ void ValidateBarnesHutDebug(std::size_t objectCount)
 
     for (std::size_t objectIndex = 0; objectIndex < objectCount; ++objectIndex)
     {
-        const glm::vec4 acceleration = accelerations[objectIndex].acceleration;
+        const glm::dvec4 &acceleration = accelerations[objectIndex].acceleration;
         if (!std::isfinite(acceleration.x) || !std::isfinite(acceleration.y) ||
             !std::isfinite(acceleration.z))
         {
@@ -1411,18 +1422,18 @@ void ValidateGridDeformationDebug(std::size_t objectCount, std::size_t gridVerte
         ReadOctreeBuffer<glm::vec4>(BufferRole::DeformedGrid, gridVertexCount);
     for (std::size_t vertexIndex = 0; vertexIndex < gridVertexCount; ++vertexIndex)
     {
-        const glm::vec3 basePosition = basePositions[vertexIndex];
-        float totalDisplacement = 0.0f;
+        const glm::dvec3 basePosition = basePositions[vertexIndex];
+        double totalDisplacement = 0.0;
         for (std::size_t objectIndex = 0; objectIndex < objectCount; ++objectIndex)
         {
-            const glm::vec3 objectPosition = states[objectIndex].position;
-            const float objectSchwarzschildRadius = derived[objectIndex].radiusRs.y;
-            const glm::vec3 toObject = objectPosition - basePosition;
-            float distanceMeters = glm::length(toObject) * 1000.0f;
-            distanceMeters = std::max(distanceMeters, objectSchwarzschildRadius * 1.0001f);
+            const glm::dvec3 objectPosition = states[objectIndex].position;
+            const double objectSchwarzschildRadius = derived[objectIndex].radiusRs.y;
+            const glm::dvec3 toObject = objectPosition - basePosition;
+            double distanceMeters = glm::length(toObject) * 1000.0;
+            distanceMeters = std::max(distanceMeters, objectSchwarzschildRadius * 1.0001);
             if (objectSchwarzschildRadius > 0.0f)
             {
-                totalDisplacement -= (2.0e11f * objectSchwarzschildRadius) / distanceMeters;
+                totalDisplacement -= (2.0e11 * objectSchwarzschildRadius) / distanceMeters;
             }
         }
 
@@ -1654,7 +1665,7 @@ void RunBarnesHutStateTransition(GLuint barnesHutShaderProgram, GLuint collision
                                  GLuint integrateShaderProgram,
                                  const ComputeUniformLocations &locations, size_t objectCount,
                                  double epsilon, double theta, bool paused, double timeStep,
-                                 TrajectoryCsv *trajectory, std::size_t simulationStep)
+                                 TrajectoryCsv *trajectory, std::size_t simulationStep, FramePerformance *timer)
 {
     if (objectCount == 0)
     {
@@ -1662,7 +1673,12 @@ void RunBarnesHutStateTransition(GLuint barnesHutShaderProgram, GLuint collision
     }
 
     glMemoryBarrier(GL_CLIENT_MAPPED_BUFFER_BARRIER_BIT);
-    RunBarnesHutCompute(barnesHutShaderProgram, locations, objectCount, epsilon, theta);
+    // RunBarnesHutCompute(barnesHutShaderProgram, locations, objectCount, epsilon, theta);
+    using Stage = FramePerformance::GpuStage;
+    RunGpuStage(
+        timer, Stage::BarnesHutTraversal, [&]
+        { RunBarnesHutCompute(barnesHutShaderProgram, locations, objectCount, epsilon, theta); });
+
     if (!paused && trajectory != nullptr)
     {
         gpuMemoryManager.WaitForGpuCompletion();
@@ -1691,19 +1707,19 @@ void RunBarnesHutStateTransition(GLuint barnesHutShaderProgram, GLuint collision
         }
         trajectory->FinishStep();
     }
-    RunCollisionCompute(collisionShaderProgram, locations, objectCount);
-    RunIntegration(integrateShaderProgram, locations, objectCount, paused, timeStep, epsilon);
-    gpuMemoryManager.SwapCurrentNext();
+    // RunCollisionCompute(collisionShaderProgram, locations, objectCount);
+    // RunIntegration(integrateShaderProgram, locations, objectCount, paused, timeStep, epsilon);
+    
 
-    static bool reportedRoles = false;
-    if (!reportedRoles)
-    {
-        std::cout << "GPU Barnes-Hut state roles after first transition: CurrentState buffer="
-                  << gpuMemoryManager.Get(BufferRole::CurrentState).Handle()
-                  << ", NextState buffer=" << gpuMemoryManager.Get(BufferRole::NextState).Handle()
-                  << std::endl;
-        reportedRoles = true;
-    }
+    RunGpuStage(timer, Stage::Collision,
+                [&] { RunCollisionCompute(collisionShaderProgram, locations, objectCount); });
+    RunGpuStage(timer, Stage::Integration,
+                [&]
+                {
+                    RunIntegration(integrateShaderProgram, locations, objectCount, paused, timeStep,
+                                   epsilon);
+                });
+    gpuMemoryManager.SwapCurrentNext();
 }
 
 void RunGridCompute(GLuint computeShaderProgram, const ComputeUniformLocations &locations,
@@ -1789,9 +1805,9 @@ void UpdateInitializingObject(GLFWwindow *window)
     }
 
     initializingObject.radius =
-        pow((3 * initializingObject.mass / initializingObject.density) / (4 * 3.14159265359f),
-            1.0f / 3.0f) /
-        100000.0f;
+        pow((3 * initializingObject.mass / initializingObject.density) / (4 * 3.14159265359),
+            1.0 / 3.0) /
+        100000.0;
 }
 
 void UpdateCamera(const ShaderPrograms &shaderPrograms,
@@ -1833,8 +1849,10 @@ void KeyCallback(GLFWwindow *window, int key, int scanCode, int action, int mods
     if (glfwGetKey(window, GLFW_KEY_Q) == GLFW_PRESS)
     {
         // glfwTerminate();
-        glfwWindowShouldClose(window);
+        // glfwWindowShouldClose(window);
+        glfwSetWindowShouldClose(window, GLFW_TRUE);
         running = false;
+        return;
     }
 
     if (!objs.empty() && objs.back().initializing)
@@ -2172,7 +2190,7 @@ std::vector<Object> CreateObjects(const std::string &objectFilePath, int randomO
         Object(glm::dvec3(3844, 0, 0), glm::dvec3(0, 0, 228), 7.34767309e22, 3344),
         Object(glm::dvec3(0, 0, 0), glm::dvec3(0, 0, 0), 5.97219e24, 5515)};
     auto randomBodies =
-        CreateRandomOrbiters(randomObjectCount, glm::vec3(0.0f, 0.0f, 0.0f), 5.97219e24f);
+        CreateRandomOrbiters(randomObjectCount, glm::dvec3(0.0, 0.0, 0.0), 5.97219e24f);
     defaultObjects.insert(defaultObjects.end(), randomBodies.begin(), randomBodies.end());
     return defaultObjects;
 }

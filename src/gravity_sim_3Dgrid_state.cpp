@@ -6,8 +6,8 @@ const glm::vec3 kInitialCameraPosition(0.0f, 1000.0f, 5000.0f);
 const double kSpeedOfLight = 299792458.0; 
 double initMass = 5.0f * pow(10, 20) / 5; 
 int numRandomObjects = 200;
-float gridSize = 30000.0f;
-int gridDivisions = 200;
+float gridSize = 100000.0f;
+int gridDivisions = 50;
 
 // Must match layout(local_size_x = 16, local_size_y = 16) in grid.comp.
 extern constexpr GLuint kGridLocalSizeX = 16;
@@ -23,8 +23,8 @@ float lastX = 400.0f;
 float lastY = 300.0f;
 float yaw = -90.0f;
 float pitch = 0.0f;
-float deltaTime = 0.0f;
-float lastFrame = 0.0f;
+double deltaTime = 0.0;
+double lastFrame = 0.0;
 
 // OpenGL resources and simulation objects shared by the render loop and callbacks.
 std::vector<Object> objs = {};

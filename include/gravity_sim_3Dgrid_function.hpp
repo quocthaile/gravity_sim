@@ -24,6 +24,8 @@ extern const double kSpeedOfLight;
 extern double dt;
 class Object;
 class TrajectoryCsv;
+class FramePerformance;
+
 
 // Stable logical object identity used for validation/result matching. It is independent of the
 // object's vector index or GPU slot. 0 is reserved as "unassigned"; allocated IDs start at 1.
@@ -152,7 +154,7 @@ void RunBarnesHutStateTransition(GLuint barnesHutShaderProgram, GLuint collision
                                 GLuint integrateShaderProgram,
                                 const ComputeUniformLocations &locations, size_t objectCount,
                                 double epsilon, double theta, bool paused, double timeStep,
-                                TrajectoryCsv *trajectory, std::size_t simulationStep);
+                                TrajectoryCsv *trajectory, std::size_t simulationStep, FramePerformance *timer = nullptr);
 void RunGridCompute(GLuint computeShaderProgram, const ComputeUniformLocations &locations,
                     size_t objectCount);
 void Cleanup(const ShaderPrograms &shaderPrograms);
@@ -208,7 +210,7 @@ class Object
         this->mass = mass;
         this->density = density;
         this->radius =
-            pow(((3 * this->mass / this->density) / (4 * 3.14159265359)), (1.0f / 3.0f)) / 100000;
+            pow(((3 * this->mass / this->density) / (4 * 3.14159265359)), (1.0 / 3.0)) / 100000;
         this->rs = (2 * kGravitationalConstant * this->mass) / (kSpeedOfLight * kSpeedOfLight);
     }
     void UpdatePosition(double dt)
@@ -220,7 +222,7 @@ class Object
         this->position[1] += this->velocity[1] * dt;
         this->position[2] += this->velocity[2] * dt;
         this->radius =
-            pow(((3 * this->mass / this->density) / (4 * 3.14159265359)), (1.0f / 3.0f)) / 100000;
+            pow(((3 * this->mass / this->density) / (4 * 3.14159265359)), (1.0 / 3.0)) / 100000;
     }
     glm::dvec3 GetPosition() const { return this->position; }
 
@@ -314,8 +316,8 @@ extern float lastX;
 extern float lastY;
 extern float yaw;
 extern float pitch;
-extern float deltaTime;
-extern float lastFrame;
+extern double deltaTime;
+extern double lastFrame;
 extern double initMass;
 extern int numRandomObjects;
 extern float gridSize;
