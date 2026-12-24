@@ -41,12 +41,12 @@ glm::vec3 cameraUp = glm::vec3(0.0f, 1.0f, 0.0f);
 float lastX = 400.0, lastY = 300.0;
 float yaw = -90;
 float pitch = 0.0;
-float deltaTime = 0.0;
-float lastFrame = 0.0;
+double deltaTime = 0.0;
+double lastFrame = 0.0;
 
 const double G = 6.6743e-11; // m^3 kg^-1 s^-2
-const float c = 299792458.0;
-float initMass = 5.0f * pow(10, 20) / 5;
+const double c = 299792458.0;
+double initMass = 5.0 * pow(10, 20) / 5;
 
 // numerical error
 double dt = 1.0 / 96.0;
@@ -66,8 +66,8 @@ class Object
 {
   public:
     GLuint VAO, VBO;
-    glm::vec3 position = glm::vec3(400, 300, 0);
-    glm::vec3 velocity = glm::vec3(0, 0, 0);
+    glm::dvec3 position = glm::dvec3(400, 300, 0);
+    glm::dvec3 velocity = glm::dvec3(0, 0, 0);
     size_t vertexCount;
     glm::vec4 color = glm::vec4(1.0f, 0.0f, 0.0f, 1.0f);
 
@@ -75,20 +75,20 @@ class Object
     bool Launched = false;
     bool target = false;
 
-    float mass;
-    float density; // kg / m^3  HYDROGEN
-    float radius;
+    double mass;
+    double density; // kg / m^3  HYDROGEN
+    double radius;
 
-    glm::vec3 LastPos = position;
+    glm::dvec3 LastPos = position;
 
-    Object(glm::vec3 initPosition, glm::vec3 initVelocity, float mass, float density = 3344)
+    Object(glm::dvec3 initPosition, glm::dvec3 initVelocity, double mass, double density = 3344)
     {
         this->position = initPosition;
         this->velocity = initVelocity;
         this->mass = mass;
         this->density = density;
         this->radius =
-            pow(((3 * this->mass / this->density) / (4 * 3.14159265359)), (1.0f / 3.0f)) / 100000;
+            pow(((3 * this->mass / this->density) / (4 * 3.14159265359)), (1.0 / 3.0)) / 100000;
 
         // Generate vertices (centered at origin)
         std::vector<float> vertices = Draw();
@@ -112,10 +112,10 @@ class Object
             {
                 float phi1 = j / sectors * 2 * glm::pi<float>();
                 float phi2 = (j + 1) / sectors * 2 * glm::pi<float>();
-                glm::vec3 v1 = sphericalToCartesian(radius, theta1, phi1);
-                glm::vec3 v2 = sphericalToCartesian(radius, theta1, phi2);
-                glm::vec3 v3 = sphericalToCartesian(radius, theta2, phi1);
-                glm::vec3 v4 = sphericalToCartesian(radius, theta2, phi2);
+                glm::vec3 v1 = sphericalToCartesian(static_cast<float>(radius), theta1, phi1);
+                glm::vec3 v2 = sphericalToCartesian(static_cast<float>(radius), theta1, phi2);
+                glm::vec3 v3 = sphericalToCartesian(static_cast<float>(radius), theta2, phi1);
+                glm::vec3 v4 = sphericalToCartesian(static_cast<float>(radius), theta2, phi2);
 
                 // Triangle 1: v1-v2-v3
                 vertices.insert(vertices.end(), {v1.x, v1.y, v1.z}); //      /|
@@ -140,7 +140,7 @@ class Object
         this->position[1] += this->velocity[1] * dt;
         this->position[2] += this->velocity[2] * dt;
         this->radius =
-            pow(((3 * this->mass / this->density) / (4 * 3.14159265359)), (1.0f / 3.0f)) / 100000;
+            pow(((3 * this->mass / this->density) / (4 * 3.14159265359)), (1.0 / 3.0)) / 100000;
     }
     void UpdateVertices()
     {
@@ -152,8 +152,8 @@ class Object
         glBufferData(GL_ARRAY_BUFFER, vertices.size() * sizeof(float), vertices.data(),
                      GL_STATIC_DRAW);
     }
-    glm::vec3 GetPos() const { return this->position; }
-    void accelerate(float x, float y, float z, double dt)
+    glm::dvec3 GetPos() const { return this->position; }
+    void accelerate(double x, double y, double z, double dt)
     {
         // this->velocity[0] += x / 96;
         // this->velocity[1] += y / 96;
@@ -162,17 +162,17 @@ class Object
         this->velocity[1] += y * dt;
         this->velocity[2] += z * dt;
     }
-    float CheckCollision(const Object &other)
+    double CheckCollision(const Object &other)
     {
-        float dx = other.position[0] - this->position[0];
-        float dy = other.position[1] - this->position[1];
-        float dz = other.position[2] - this->position[2];
-        float distance = std::pow(dx * dx + dy * dy + dz * dz, (1.0f / 2.0f));
+        double dx = other.position[0] - this->position[0];
+        double dy = other.position[1] - this->position[1];
+        double dz = other.position[2] - this->position[2];
+        double distance = std::sqrt(dx * dx + dy * dy + dz * dz);
         if (other.radius + this->radius > distance)
         {
-            return -0.2f;
+            return -0.2;
         }
-        return 1.0f;
+        return 1.0;
     }
 };
 std::vector<Object> objs = {};
@@ -204,10 +204,10 @@ std::vector<Object> CreateRandomOrbiters(int count, const glm::dvec3 &center, do
 
         glm::dvec3 position(center.x + radius * std::cos(angle), center.y + radius * tilt,
                             center.z + radius * std::sin(angle));
-        glm::dvec3 velocity(-std::sin(angle) * orbitalSpeed, 0.0f, std::cos(angle) * orbitalSpeed);
+        glm::dvec3 velocity(-std::sin(angle) * orbitalSpeed, 0.0, std::cos(angle) * orbitalSpeed);
 
         double mass = massDist(rng);
-        generated.emplace_back(position, velocity, mass, 3344.0f);
+        generated.emplace_back(position, velocity, mass, 3344.0);
         generated.back().color =
             glm::vec4(0.2f + 0.8f * static_cast<float>((i * 7) % 5) / 4.0f,
                       0.2f + 0.8f * static_cast<float>((i * 11) % 5) / 4.0f,
@@ -271,7 +271,7 @@ std::vector<Object> CreateObjects(const std::string &objectFilePath, int randomO
         Object(glm::dvec3(3844, 0, 0), glm::dvec3(0, 0, 228), 7.34767309e22, 3344),
         Object(glm::dvec3(0, 0, 0), glm::dvec3(0, 0, 0), 5.97219e24, 5515)};
     auto randomBodies =
-        CreateRandomOrbiters(randomObjectCount, glm::vec3(0.0f, 0.0f, 0.0f), 5.97219e24f);
+        CreateRandomOrbiters(randomObjectCount, glm::dvec3(0.0), 5.97219e24);
     defaultObjects.insert(defaultObjects.end(), randomBodies.begin(), randomBodies.end());
     return defaultObjects;
 }
@@ -371,14 +371,14 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
     if (performance)
     {
         glfwSwapInterval(0);
-        performance->Begin(false);
+        performance->Begin(true);
         performance->BeginBenchmark(0, 960);
     }
     while (!glfwWindowShouldClose(window) && running == true)
     {
         // std::cout << "Frame: " << numofFrames << ", Delta Time: " << deltaTime << " s" <<
         // std::endl;
-        float currentFrame = glfwGetTime();
+        double currentFrame = glfwGetTime();
         deltaTime = currentFrame - lastFrame;
         lastFrame = currentFrame;
 
@@ -396,9 +396,9 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
 
                 // Update radius based on new mass
                 objs.back().radius =
-                    pow((3 * objs.back().mass / objs.back().density) / (4 * 3.14159265359f),
-                        1.0f / 3.0f) /
-                    100000.0f;
+                    pow((3 * objs.back().mass / objs.back().density) / (4 * 3.14159265359),
+                        1.0 / 3.0) /
+                    100000.0;
 
                 // Update vertex data
                 objs.back().UpdateVertices();
@@ -409,25 +409,23 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
         glUseProgram(shaderProgram);
         glUniform4f(objectColorLoc, 1.0f, 1.0f, 1.0f,
                     0.25f); // White color with 50% transparency for the grid
-        // auto startGridTime = std::chrono::high_resolution_clock::now();
+        using Stage = FramePerformance::GpuStage;
+        const bool measure = performance && performance->SelectFrame(!pause && !objs.empty());
+        FramePerformance *timer = measure ? performance : nullptr;
+
+        const double gridStart = measure ? glfwGetTime() : 0.0;
         gridVertices = CreateGridVertices(100000.0f, 50, objs);
+        const double gridSeconds = measure ? glfwGetTime() - gridStart : 0.0;
+
         glBindBuffer(GL_ARRAY_BUFFER, gridVBO);
         glBufferData(GL_ARRAY_BUFFER, gridVertices.size() * sizeof(float), gridVertices.data(),
                      GL_DYNAMIC_DRAW);
-        DrawGrid(shaderProgram, gridVAO, gridVertices.size());
-        // auto endGridTime = std::chrono::high_resolution_clock::now();
-        // std::cout << "Grid rendering time: "
-        //           << std::chrono::duration_cast<std::chrono::milliseconds>(endGridTime -
-        //                                                                    startGridTime)
-        //                  .count()
-        //           << " ms" << std::endl;
+        RunGpuStage(timer, Stage::DrawGrid,
+                    [&] { DrawGrid(shaderProgram, gridVAO, gridVertices.size()); });
 
         // // Draw the triangle
         // auto startNBodyTime = std::chrono::high_resolution_clock::now();
         // const double startNBodyTime = performance ? glfwGetTime() : 0.0;
-
-        const bool measure =
-            performance && performance->BenchmarkActive() && !pause && !objs.empty();
 
         if (measure)
         {
@@ -439,10 +437,10 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
         // Compute all accelerations from the same state before updating any object.
         // std::vector<glm::vec3> accelerations(objs.size(), glm::vec3(0.0f));
         const bool record = accuracy && !pause && !objs.empty();
-        std::vector<glm::vec3> accelerations;
+        std::vector<glm::dvec3> accelerations;
         if (record)
-            accelerations.assign(objs.size(), glm::vec3(0.0f));
-        std::vector<glm::vec3> nextVelocities;
+            accelerations.assign(objs.size(), glm::dvec3(0.0));
+        std::vector<glm::dvec3> nextVelocities;
         nextVelocities.reserve(objs.size());
         for (const auto &obj : objs)
         {
@@ -458,21 +456,21 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
                     const auto &obj2 = objs[j];
                     if (i != j && !obj.Initalizing && !obj2.Initalizing)
                     {
-                        float dx = obj2.GetPos()[0] - obj.GetPos()[0];
-                        float dy = obj2.GetPos()[1] - obj.GetPos()[1];
-                        float dz = obj2.GetPos()[2] - obj.GetPos()[2];
-                        float distance = sqrt(dx * dx + dy * dy + dz * dz);
+                        double dx = obj2.GetPos()[0] - obj.GetPos()[0];
+                        double dy = obj2.GetPos()[1] - obj.GetPos()[1];
+                        double dz = obj2.GetPos()[2] - obj.GetPos()[2];
+                        double distance = sqrt(dx * dx + dy * dy + dz * dz);
 
                         if (distance > 0)
                         {
-                            glm::vec3 direction(dx / distance, dy / distance, dz / distance);
+                            glm::dvec3 direction(dx / distance, dy / distance, dz / distance);
                             distance *= 1000;
                             const double epsilon = 10.0;
                             double Gforce = (G * obj.mass * obj2.mass) /
                                             ((distance * distance) + epsilon * epsilon);
 
-                            float acc1 = Gforce / obj.mass;
-                            const glm::vec3 acc = direction * acc1;
+                            double acc1 = Gforce / obj.mass;
+                            const glm::dvec3 acc = direction * acc1;
                             // accelerations[i] += acc;
                             if (record)
                             {
@@ -499,34 +497,45 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
                 accuracy->FinishStep();
             }
         }
-        for (size_t i = 0; i < objs.size(); ++i)
-        {
-            auto &obj = objs[i];
-            glUniform4f(objectColorLoc, obj.color.r, obj.color.g, obj.color.b, obj.color.a);
-            if (obj.Initalizing)
-            {
-                obj.radius =
-                    pow(((3 * obj.mass / obj.density) / (4 * 3.14159265359)), (1.0f / 3.0f)) /
-                    100000;
-                obj.UpdateVertices();
-            }
-            if (!pause)
-            {
-                obj.velocity = nextVelocities[i];
-                obj.UpdatePos(dt);
-            }
 
-            glm::mat4 model = glm::mat4(1.0f);
-            // model = glm::translate(model, obj.position);
-            model = glm::translate(model, glm::vec3(obj.position));
-            glUniformMatrix4fv(modelLoc, 1, GL_FALSE, glm::value_ptr(model));
-            glBindVertexArray(obj.VAO);
-            glDrawArrays(GL_TRIANGLES, 0, obj.vertexCount / 3);
+        // Complete the measured physics step before submitting any object draw calls.
+        if (measure)
+        {
+            for (size_t i = 0; i < objs.size(); ++i)
+            {
+                objs[i].velocity = nextVelocities[i];
+                objs[i].UpdatePos(dt);
+            }
+            performance->EndSimulationStep();
+            performance->RecordCpuGrid(gridSeconds);
         }
-        // if (!pause)
-        // {
-        //     ++simulationStep;
-        // }
+
+        RunGpuStage(timer, Stage::DrawObjects, [&] {
+            for (size_t i = 0; i < objs.size(); ++i)
+            {
+                auto &obj = objs[i];
+                glUniform4f(objectColorLoc, obj.color.r, obj.color.g, obj.color.b, obj.color.a);
+                if (obj.Initalizing)
+                {
+                    obj.radius =
+                        pow(((3 * obj.mass / obj.density) / (4 * 3.14159265359)), (1.0 / 3.0)) /
+                        100000;
+                    obj.UpdateVertices();
+                }
+                if (!measure && !pause)
+                {
+                    obj.velocity = nextVelocities[i];
+                    obj.UpdatePos(dt);
+                }
+
+                glm::mat4 model = glm::mat4(1.0f);
+                // model = glm::translate(model, obj.position);
+                model = glm::translate(model, glm::vec3(obj.position));
+                glUniformMatrix4fv(modelLoc, 1, GL_FALSE, glm::value_ptr(model));
+                glBindVertexArray(obj.VAO);
+                glDrawArrays(GL_TRIANGLES, 0, obj.vertexCount / 3);
+            }
+        });
 
         if (!pause)
         {
@@ -537,11 +546,6 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
                 accuracy->Close();
                 accuracy = nullptr;
             }
-        }
-
-        if (measure)
-        {
-            performance->EndSimulationStep();
         }
 
         // auto endNBodyTime = std::chrono::high_resolution_clock::now();
@@ -556,7 +560,7 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
 
         if (performance)
         {
-            performance->EndFrame();
+            performance->EndFrame(currentFrame);
         }
         // frameCount++;
         // auto CurrentFrameTime = std::chrono::high_resolution_clock::now();
@@ -729,7 +733,7 @@ void UpdateCam(GLuint shaderProgram, glm::vec3 cameraPos)
 
 void keyCallback(GLFWwindow *window, int key, int scancode, int action, int mods)
 {
-    float cameraSpeed = 1000.0f * deltaTime;
+    float cameraSpeed = static_cast<float>(1000.0 * deltaTime);
     bool shiftPressed = (mods & GLFW_MOD_SHIFT) != 0;
     Object &lastObj = objs[objs.size() - 1];
 
@@ -844,7 +848,7 @@ void mouseButtonCallback(GLFWwindow *window, int button, int action, int mods)
     {
         if (action == GLFW_PRESS)
         {
-            objs.emplace_back(glm::vec3(0.0, 0.0, 0.0), glm::vec3(0.0f, 0.0f, 0.0f), initMass);
+            objs.emplace_back(glm::dvec3(0.0), glm::dvec3(0.0), initMass);
             objs[objs.size() - 1].Initalizing = true;
         };
         if (action == GLFW_RELEASE)
@@ -861,7 +865,7 @@ void mouseButtonCallback(GLFWwindow *window, int button, int action, int mods)
 };
 void scroll_callback(GLFWwindow *window, double xoffset, double yoffset)
 {
-    float cameraSpeed = 50000.0f * deltaTime;
+    float cameraSpeed = static_cast<float>(50000.0 * deltaTime);
     if (yoffset > 0)
     {
         cameraPos += cameraSpeed * cameraFront;
@@ -980,24 +984,24 @@ std::vector<float> CreateGridVertices(float size, int divisions, const std::vect
     float minz = 0.0f;
     for (int i = 0; i < vertices.size(); i += 3)
     {
-        glm::vec3 vertexPos(vertices[i], vertices[i + 1], vertices[i + 2]);
-        glm::vec3 totalDisplacement(0.0f);
+        glm::dvec3 vertexPos(vertices[i], vertices[i + 1], vertices[i + 2]);
+        glm::dvec3 totalDisplacement(0.0);
 
         for (const auto &obj : objs)
         {
-            glm::vec3 toObject = glm::vec3(obj.GetPos() - vertexPos);
-            float distance = glm::length(toObject);
+            glm::dvec3 toObject = obj.GetPos() - vertexPos;
+            double distance = glm::length(toObject);
 
-            float distance_m = distance * 1000.0f;
-            float rs = (2 * G * obj.mass) / (c * c);
+            double distance_m = distance * 1000.0;
+            double rs = (2 * G * obj.mass) / (c * c);
 
-            float z = 2 * sqrt(rs * (distance_m - rs)) * 100.0f;
+            double z = 2 * sqrt(rs * (distance_m - rs)) * 100.0;
             totalDisplacement += z;
         }
 
         vertexPos += totalDisplacement;
 
-        vertices[i + 1] = vertexPos[1] / 15.0f - 3000.0f;
+        vertices[i + 1] = static_cast<float>(vertexPos[1] / 15.0 - 3000.0);
     }
 
     return vertices;

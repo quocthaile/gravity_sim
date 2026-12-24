@@ -151,8 +151,7 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
 
         RunObjectStateSync(window, objectCount);
 
-        const bool measure =
-            performance && performance->BenchmarkActive() && !pause && objectCount > 0;
+        const bool measure = performance && performance->SelectFrame(!pause && objectCount > 0);
         FramePerformance *timer = measure && collectGpuTimestamps ? performance : nullptr;
         using Stage = FramePerformance::GpuStage;
 
@@ -208,11 +207,17 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
                 accuracy = nullptr;
             }
         }
-        RunGridCompute(shaderPrograms.gridCompute, computeUniformLocations, objectCount);
-        // Render the deformed grid and all objects in the scene.
-        DrawGrid(shaderPrograms.gridRendering, gridVAO, gridIndexCount, uniformLocations);
-        // Render each object in the simulation.
-        DrawObjects(shaderPrograms.objectRendering, objs);
+        RunGpuStage(timer, Stage::Grid,
+                    [&]
+                    {
+                        RunGridCompute(shaderPrograms.gridCompute, computeUniformLocations,
+                                       objectCount);
+                    });
+        RunGpuStage(timer, Stage::DrawGrid, [&] {
+            DrawGrid(shaderPrograms.gridRendering, gridVAO, gridIndexCount, uniformLocations);
+        });
+        RunGpuStage(timer, Stage::DrawObjects,
+                    [&] { DrawObjects(shaderPrograms.objectRendering, objs); });
         // Swap buffers and poll for events.
         glfwSwapBuffers(window);
         glfwPollEvents();
@@ -240,7 +245,7 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
 
         if (performance)
         {
-            performance->EndFrame();
+            performance->EndFrame(currentFrame);
         }
     }
     if (accuracy)

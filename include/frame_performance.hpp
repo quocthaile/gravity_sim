@@ -3,6 +3,7 @@
 #include <GL/glew.h>
 #include <GLFW/glfw3.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -10,6 +11,7 @@
 #include <limits>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 class FramePerformance
 {
@@ -23,6 +25,8 @@ class FramePerformance
         BarnesHutTraversal,
         Collision,
         Integration,
+        DrawGrid,
+        DrawObjects,
         Count
     };
 
@@ -80,7 +84,14 @@ class FramePerformance
         measuredSteps_ = measuredSteps;
         completedSteps_ = 0;
         measuredCount_ = 0;
+        benchmarkFrames_ = 0;
+        benchmarkFrameSeconds_ = 0.0;
+        benchmarkEachFrameMs.clear();
+        benchmarkEachFrameMs.reserve(measuredSteps);
         stepSeconds_ = 0.0;
+        cpuGridSeconds_ = 0.0;
+        cpuGridCount_ = 0;
+        measureRendering_ = false;
         minStepSeconds_ = std::numeric_limits<double>::infinity();
         maxStepSeconds_ = 0.0;
         benchmarkActive_ = true;
@@ -89,21 +100,44 @@ class FramePerformance
     bool BenchmarkActive() const { return benchmarkActive_; }
     bool MeasuringStep() const { return stepActive_ && measuringStep_; }
 
+    // Decide before physics because the baseline draws the grid before the simulation step.
+    bool SelectFrame(bool eligible)
+    {
+        const bool runStep = benchmarkActive_ && eligible;
+        measureRendering_ = runStep && completedSteps_ >= warmupSteps_;
+        return runStep;
+    }
+
+    // The baseline computes the grid before physics, then records it after EndSimulationStep().
+    void RecordCpuGrid(double seconds)
+    {
+        if (stepUsesGpu_ || !HasMeasuredStepForFrame())
+            return;
+
+        cpuGridSeconds_ += seconds;
+        ++cpuGridCount_;
+    }
+
     template <typename Work> void MeasureGpu(GpuStage stage, Work &&work)
     {
         EnsureStarted();
-        if (!stepActive_ || !stepUsesGpu_)
+        const bool draw = IsDrawStage(stage);
+        const bool validScope = (draw || stage == GpuStage::Grid) ? !stepActive_ : stepActive_;
+        if (!gpuQueriesInitialized_ || !validScope || (!draw && !stepUsesGpu_))
         {
-            throw std::logic_error("GPU measurement requires an active GPU simulation step");
+            throw std::logic_error("Invalid GPU timing scope");
         }
-        if (!measuringStep_)
+        if (!ShouldMeasureGpu(stage))
         {
             std::forward<Work>(work)();
             return;
         }
         if (!BeginGpuTiming(stage))
         {
-            throw std::runtime_error("No GPU timing query is available for this stage");
+            // Only wait when every slot for this stage is still in use.
+            CollectGpuResults(GetPool(stage), true);
+            if (!BeginGpuTiming(stage))
+                throw std::runtime_error("No GPU timing query is available for this stage");
         }
         try
         {
@@ -167,11 +201,6 @@ class FramePerformance
         ++completedSteps_;
         stepActive_ = false;
         measuringStep_ = false;
-        if (measuredCount_ == measuredSteps_)
-        {
-            benchmarkActive_ = false;
-            PrintBenchmark();
-        }
     }
 
     // Returns false when all asynchronous query slots for this stage are still pending.
@@ -194,7 +223,7 @@ class FramePerformance
                 // Timestamp pairs can overlap; GL_TIME_ELAPSED queries cannot.
                 glQueryCounter(pool.ids[2 * i], GL_TIMESTAMP);
                 pool.activeQuery = static_cast<int>(i);
-                pool.benchmarkPending[i] = MeasuringStep();
+                pool.benchmarkPending[i] = ShouldMeasureGpu(stage);
                 ++activeGpuQueries_;
                 return true;
             }
@@ -218,12 +247,41 @@ class FramePerformance
         --activeGpuQueries_;
     }
 
-    void EndFrame()
+    void EndFrame(double eachFrameStart)
     {
         EnsureStarted();
         if (activeGpuQueries_ != 0 || stepActive_)
         {
             throw std::logic_error("EndFrame called while a measurement is active");
+        }
+
+        const double eachFrameEnd = glfwGetTime();
+        measureRendering_ = false;
+        // Only a measured step advances the frame count. Skip warm-up and paused frames.
+        if (benchmarkActive_ && measuredCount_ > benchmarkFrames_)
+        {
+            if (measuredCount_ != benchmarkFrames_ + 1)
+                throw std::logic_error("Expected one measured step per frame");
+
+            const double eachFrameSeconds = eachFrameEnd - eachFrameStart;
+            benchmarkFrameSeconds_ += eachFrameSeconds;
+            benchmarkEachFrameMs.push_back(eachFrameSeconds * 1000.0);
+            ++benchmarkFrames_;
+            if (benchmarkFrames_ == measuredSteps_)
+            {
+                if (benchmarkFrameSeconds_ <= 0.0)
+                    throw std::logic_error("Invalid benchmark duration");
+
+                // Both CPU and GPU simulations can still have pending draw timestamps.
+                if (gpuQueriesInitialized_)
+                {
+                    for (GpuQueryPool &pool : gpuQueries_)
+                        CollectGpuResults(pool, true);
+                }
+
+                benchmarkActive_ = false;
+                PrintBenchmark();
+            }
         }
 
         ++framesInWindow_;
@@ -233,23 +291,13 @@ class FramePerformance
             CollectGpuResults(pool);
         }
 
-        const double now = glfwGetTime();
-        const double elapsed = now - reportStart_;
+        const double elapsed = eachFrameEnd - reportStart_;
         if (elapsed < 1.0 || framesInWindow_ == 0)
         {
             return;
         }
 
         const double fps = static_cast<double>(framesInWindow_) / elapsed;
-        std::cout << "Initial object count: ";
-        if (hasObjectCount_)
-        {
-            std::cout << objectCount_;
-        }
-        else
-        {
-            std::cout << "unavailable";
-        }
         std::cout << "\nFPS: " << fps << "\nFrame time: " << 1000.0 / fps << " ms\n";
         PrintGpuAverage("Grid", GetPool(GpuStage::Grid));
         PrintGpuAverage("N-body", GetPool(GpuStage::NBody));
@@ -260,7 +308,7 @@ class FramePerformance
         PrintGpuAverage("Integration", GetPool(GpuStage::Integration));
         std::cout << std::flush;
 
-        reportStart_ = now;
+        reportStart_ = eachFrameEnd;
         framesInWindow_ = 0;
         for (GpuQueryPool &pool : gpuQueries_)
         {
@@ -295,7 +343,7 @@ class FramePerformance
     }
 
   private:
-    static constexpr std::size_t kGpuQueryCount = 4;
+    static constexpr std::size_t kGpuQueryCount = 8;
 
     struct GpuQueryPool
     {
@@ -362,6 +410,25 @@ class FramePerformance
         }
     }
 
+    bool HasMeasuredStepForFrame() const
+    {
+        return benchmarkActive_ && !stepActive_ && measuredCount_ == benchmarkFrames_ + 1;
+    }
+
+    static bool IsDrawStage(GpuStage stage)
+    {
+        return stage == GpuStage::DrawGrid || stage == GpuStage::DrawObjects;
+    }
+
+    bool ShouldMeasureGpu(GpuStage stage) const
+    {
+        if (IsDrawStage(stage))
+            return measureRendering_;
+        if (stage == GpuStage::Grid)
+            return stepUsesGpu_ && HasMeasuredStepForFrame();
+        return MeasuringStep();
+    }
+
     static void CollectGpuResults(GpuQueryPool &pool, bool wait = false)
     {
         for (std::size_t i = 0; i < kGpuQueryCount; ++i)
@@ -404,11 +471,36 @@ class FramePerformance
 
     void PrintBenchmark() const
     {
+        const std::size_t sampleCount = benchmarkEachFrameMs.size();
+        if (sampleCount == 0 || sampleCount != benchmarkFrames_)
+            throw std::logic_error("Invalid frame sample count");
+
+        auto sortedEachFrameMs = benchmarkEachFrameMs;
+        std::sort(sortedEachFrameMs.begin(), sortedEachFrameMs.end());
+        // Nearest rank: ceil(0.99 * sampleCount), using integer arithmetic.
+        const std::size_t p99Rank = sampleCount - sampleCount / 100;
+        const double p99EachFrameMs = sortedEachFrameMs[p99Rank - 1];
+        const double meanStepMs =
+            stepSeconds_ * 1000.0 / static_cast<double>(measuredCount_);
+
         std::cout << "Benchmark warm-up steps: " << warmupSteps_
                   << "\nBenchmark measured steps: " << measuredCount_
-                  << "\nSimulation step time (ms): mean=" << stepSeconds_ * 1000.0 / measuredCount_
+                  << "\nBenchmark measured frames: " << benchmarkFrames_
+                  << "\nTotal frame time (s): " << benchmarkFrameSeconds_
+                  << "\nAverage FPS: " << static_cast<double>(benchmarkFrames_) / benchmarkFrameSeconds_
+                  << "\nAverage frame time (ms): "
+                  << 1000.0 * benchmarkFrameSeconds_ / static_cast<double>(benchmarkFrames_)
+                  << "\nP99 frame time (ms): " << p99EachFrameMs
+                  << "\nSimulation step time (ms): mean=" << meanStepMs
                   << ", min=" << minStepSeconds_ * 1000.0 << ", max=" << maxStepSeconds_ * 1000.0
-                  << '\n';
+                  << '\n'
+                  << "Simulation throughput (steps/s): ";
+        if (stepSeconds_ > 0.0)
+            std::cout << static_cast<double>(measuredCount_) / stepSeconds_;
+        else
+            std::cout << "N/A";
+
+        std::cout << '\n';
         const auto print = [](const char *name, const GpuQueryPool &pool)
         {
             if (pool.benchmarkCount == 0)
@@ -416,13 +508,56 @@ class FramePerformance
             std::cout << "Benchmark GPU " << name << " (samples=" << pool.benchmarkCount
                       << "): " << pool.benchmarkSeconds * 1000.0 / pool.benchmarkCount << " ms\n";
         };
-        print("N-body", gpuQueries_[static_cast<std::size_t>(GpuStage::NBody)]);
+        if (stepUsesGpu_)
+        {
+            const auto &nBody = gpuQueries_[static_cast<std::size_t>(GpuStage::NBody)];
+            if (nBody.benchmarkCount == measuredCount_)
+                print("N-body", nBody);
+            else
+                std::cout << "Benchmark GPU N-body: N/A (samples="
+                          << nBody.benchmarkCount << "/" << measuredCount_ << ")\n";
+        }
+        else
+        {
+            // The baseline's measured step covers the entire CPU N-body update.
+            std::cout << "Benchmark CPU N-body (samples=" << measuredCount_
+                      << "): " << meanStepMs << " ms\n";
+        }
+
+        const auto &grid = gpuQueries_[static_cast<std::size_t>(GpuStage::Grid)];
+        const auto gridCount = stepUsesGpu_ ? grid.benchmarkCount : cpuGridCount_;
+        const double gridSeconds = stepUsesGpu_ ? grid.benchmarkSeconds : cpuGridSeconds_;
+        std::cout << "Benchmark " << (stepUsesGpu_ ? "GPU" : "CPU") << " Grid";
+        if (gridCount > 0 && gridCount == benchmarkFrames_)
+            std::cout << " (samples=" << gridCount << "): "
+                      << 1000.0 * gridSeconds / static_cast<double>(gridCount) << " ms\n";
+        else
+            std::cout << ": N/A (samples=" << gridCount << "/" << benchmarkFrames_ << ")\n";
+
         print("Octree build", gpuQueries_[static_cast<std::size_t>(GpuStage::OctreeBuild)]);
         print("Mass aggregation", gpuQueries_[static_cast<std::size_t>(GpuStage::MassAggregation)]);
         print("Barnes-Hut traversal",
               gpuQueries_[static_cast<std::size_t>(GpuStage::BarnesHutTraversal)]);
         print("Collision", gpuQueries_[static_cast<std::size_t>(GpuStage::Collision)]);
         print("Integration", gpuQueries_[static_cast<std::size_t>(GpuStage::Integration)]);
+
+        const auto &drawGrid = gpuQueries_[static_cast<std::size_t>(GpuStage::DrawGrid)];
+        const auto &drawObjects = gpuQueries_[static_cast<std::size_t>(GpuStage::DrawObjects)];
+        if (drawGrid.benchmarkCount == benchmarkFrames_ &&
+            drawObjects.benchmarkCount == benchmarkFrames_)
+        {
+            const double renderingMs =
+                1000.0 * (drawGrid.benchmarkSeconds + drawObjects.benchmarkSeconds) /
+                static_cast<double>(benchmarkFrames_);
+            std::cout << "Benchmark GPU Rendering (samples=" << benchmarkFrames_
+                      << "): " << renderingMs << " ms\n";
+        }
+        else
+        {
+            std::cout << "Benchmark GPU Rendering: N/A (DrawGrid=" << drawGrid.benchmarkCount
+                      << ", DrawObjects=" << drawObjects.benchmarkCount
+                      << ", frames=" << benchmarkFrames_ << ")\n";
+        }
         std::cout << std::flush;
     }
 
@@ -443,6 +578,9 @@ class FramePerformance
 
     double reportStart_ = 0.0;
     std::size_t framesInWindow_ = 0;
+    std::size_t benchmarkFrames_ = 0;
+    double benchmarkFrameSeconds_ = 0.0;
+    std::vector<double> benchmarkEachFrameMs;
     std::size_t objectCount_ = 0;
     bool hasObjectCount_ = false;
     bool started_ = false;
@@ -452,12 +590,15 @@ class FramePerformance
     bool benchmarkActive_ = false;
     bool stepActive_ = false;
     bool measuringStep_ = false;
+    bool measureRendering_ = false;
     bool stepUsesGpu_ = false;
     std::size_t warmupSteps_ = 0;
     std::size_t measuredSteps_ = 0;
     std::size_t completedSteps_ = 0;
     std::size_t measuredCount_ = 0;
     double stepSeconds_ = 0.0;
+    double cpuGridSeconds_ = 0.0;
+    std::size_t cpuGridCount_ = 0;
     double minStepSeconds_ = 0.0;
     double maxStepSeconds_ = 0.0;
     std::size_t activeGpuQueries_ = 0;
