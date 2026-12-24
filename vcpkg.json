@@ -1,10 +1,10 @@
 {
   "name": "gravity-sim",
   "version-string": "0.1.0",
-  "builtin-baseline": "ffffe619563988cbcfda2b8db2c142654d12eaf5",
   "dependencies": [
-    "glew",
     "glfw3",
-    "glm"
-  ]
+    "glm",
+    "glew"
+  ],
+  "builtin-baseline": "3855d4d6b52353ee2e2f73044327e59d01a18c84"
 }
