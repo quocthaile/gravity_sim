@@ -414,7 +414,7 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
         FramePerformance *timer = measure ? performance : nullptr;
 
         const double gridStart = measure ? glfwGetTime() : 0.0;
-        gridVertices = CreateGridVertices(100000.0f, 50, objs);
+        gridVertices = CreateGridVertices(10000.0f, 50, objs);
         const double gridSeconds = measure ? glfwGetTime() - gridStart : 0.0;
 
         glBindBuffer(GL_ARRAY_BUFFER, gridVBO);
