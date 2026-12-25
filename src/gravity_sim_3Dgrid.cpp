@@ -117,7 +117,7 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
     // std::size_t simulationStep = 0;
     // TrajectoryCsv trajectory("optimized_accuracy");
     // // Main loop: runs until the window is closed or the simulation is stopped.
-    // int numofFrames = 0;
+     int numofFrames = 0;
     // constexpr float barnesHutTheta = 0.5f;
 
     const auto numSteps = accuracy ? static_cast<std::size_t>(10.0 / dt) : 0;
@@ -138,8 +138,8 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
 
     while (!glfwWindowShouldClose(window) && running == true)
     {
-        // std::cout << "Frame: " << numofFrames << ", Delta Time: " << deltaTime << " s" <<
-        // std::endl;
+         std::cout << "Frame: " << numofFrames << ", Delta Time: " << deltaTime << " s" <<
+         std::endl;
 
         // Calculate delta time for smooth motion and physics updates.
         double currentFrame = glfwGetTime(); // đổi từ float qua double
@@ -241,7 +241,7 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
         //     startLoopTime = CurrentFrameTime;
         //     frameCount = 0;
         // }
-        // numofFrames++;
+         numofFrames++;
 
         if (performance)
         {

@@ -248,6 +248,9 @@ std::vector<Object> CreateObjects(const std::string &objectFilePath, int randomO
             double velocityZ = 0.0;
             double mass = 0.0;
             double density = 3344.0;
+            float red = 0.0f;
+            float green = 0.0f;
+            float blue = 0.0f;
 
             if (!(values >> positionX >> separator && separator == ',' &&
                   values >> positionY >> separator && separator == ',' &&
@@ -255,7 +258,10 @@ std::vector<Object> CreateObjects(const std::string &objectFilePath, int randomO
                   values >> velocityX >> separator && separator == ',' &&
                   values >> velocityY >> separator && separator == ',' &&
                   values >> velocityZ >> separator && separator == ',' &&
-                  values >> mass >> separator && separator == ',' && values >> density))
+                  values >> mass >> separator && separator == ',' &&
+                  values >> density >> separator && separator == ',' &&
+                  values >> red >> separator && separator == ',' && values >> green >> separator &&
+                  separator == ',' && values >> blue))
             {
                 throw std::runtime_error("Invalid object data at line " +
                                          std::to_string(lineNumber) + " in " + objectFilePath);
@@ -263,6 +269,7 @@ std::vector<Object> CreateObjects(const std::string &objectFilePath, int randomO
 
             loadedObjects.emplace_back(glm::dvec3(positionX, positionY, positionZ),
                                        glm::dvec3(velocityX, velocityY, velocityZ), mass, density);
+            loadedObjects.back().color = glm::vec4(red, green, blue, 1.0f);
         }
         return loadedObjects;
     }
@@ -270,8 +277,7 @@ std::vector<Object> CreateObjects(const std::string &objectFilePath, int randomO
     std::vector<Object> defaultObjects = {
         Object(glm::dvec3(3844, 0, 0), glm::dvec3(0, 0, 228), 7.34767309e22, 3344),
         Object(glm::dvec3(0, 0, 0), glm::dvec3(0, 0, 0), 5.97219e24, 5515)};
-    auto randomBodies =
-        CreateRandomOrbiters(randomObjectCount, glm::dvec3(0.0), 5.97219e24);
+    auto randomBodies = CreateRandomOrbiters(randomObjectCount, glm::dvec3(0.0), 5.97219e24);
     defaultObjects.insert(defaultObjects.end(), randomBodies.begin(), randomBodies.end());
     return defaultObjects;
 }
@@ -374,10 +380,11 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
         performance->Begin(true);
         performance->BeginBenchmark(0, 960);
     }
+    int numofFrames = 0;
     while (!glfwWindowShouldClose(window) && running == true)
     {
-        // std::cout << "Frame: " << numofFrames << ", Delta Time: " << deltaTime << " s" <<
-        // std::endl;
+         std::cout << "Frame: " << numofFrames << ", Delta Time: " << deltaTime << " s" <<
+         std::endl;
         double currentFrame = glfwGetTime();
         deltaTime = currentFrame - lastFrame;
         lastFrame = currentFrame;
@@ -510,32 +517,35 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
             performance->RecordCpuGrid(gridSeconds);
         }
 
-        RunGpuStage(timer, Stage::DrawObjects, [&] {
-            for (size_t i = 0; i < objs.size(); ++i)
+        RunGpuStage(
+            timer, Stage::DrawObjects,
+            [&]
             {
-                auto &obj = objs[i];
-                glUniform4f(objectColorLoc, obj.color.r, obj.color.g, obj.color.b, obj.color.a);
-                if (obj.Initalizing)
+                for (size_t i = 0; i < objs.size(); ++i)
                 {
-                    obj.radius =
-                        pow(((3 * obj.mass / obj.density) / (4 * 3.14159265359)), (1.0 / 3.0)) /
-                        100000;
-                    obj.UpdateVertices();
-                }
-                if (!measure && !pause)
-                {
-                    obj.velocity = nextVelocities[i];
-                    obj.UpdatePos(dt);
-                }
+                    auto &obj = objs[i];
+                    glUniform4f(objectColorLoc, obj.color.r, obj.color.g, obj.color.b, obj.color.a);
+                    if (obj.Initalizing)
+                    {
+                        obj.radius =
+                            pow(((3 * obj.mass / obj.density) / (4 * 3.14159265359)), (1.0 / 3.0)) /
+                            100000;
+                        obj.UpdateVertices();
+                    }
+                    if (!measure && !pause)
+                    {
+                        obj.velocity = nextVelocities[i];
+                        obj.UpdatePos(dt);
+                    }
 
-                glm::mat4 model = glm::mat4(1.0f);
-                // model = glm::translate(model, obj.position);
-                model = glm::translate(model, glm::vec3(obj.position));
-                glUniformMatrix4fv(modelLoc, 1, GL_FALSE, glm::value_ptr(model));
-                glBindVertexArray(obj.VAO);
-                glDrawArrays(GL_TRIANGLES, 0, obj.vertexCount / 3);
-            }
-        });
+                    glm::mat4 model = glm::mat4(1.0f);
+                    // model = glm::translate(model, obj.position);
+                    model = glm::translate(model, glm::vec3(obj.position));
+                    glUniformMatrix4fv(modelLoc, 1, GL_FALSE, glm::value_ptr(model));
+                    glBindVertexArray(obj.VAO);
+                    glDrawArrays(GL_TRIANGLES, 0, obj.vertexCount / 3);
+                }
+            });
 
         if (!pause)
         {
@@ -577,7 +587,7 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
         //     startLoopTime = CurrentFrameTime;
         //     frameCount = 0;
         // }
-        // numofFrames++;
+         numofFrames++;
     }
     // trajectory.Close();
     if (accuracy)

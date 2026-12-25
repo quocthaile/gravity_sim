@@ -316,33 +316,28 @@ def get_baseline_rms_radius(baseline: Dict[Key, Sample]) -> float:
     return baseline_rms_radius
 
 
-def find_latest_input_pair(numerical_error_dir: Path) -> Tuple[Path, Path]:
-    numbered_files: Dict[str, Dict[int, Path]] = {
-        "baseline_accuracy": {},
-        "optimized_accuracy": {},
-    }
-    for prefix, files in numbered_files.items():
-        pattern = re.compile(rf"{re.escape(prefix)}_(\d+)\.csv")
-        for path in numerical_error_dir.glob(f"{prefix}_*.csv"):
-            match = pattern.fullmatch(path.name)
-            if match:
-                files[int(match.group(1))] = path
+def find_latest_input_pair(base_dir: Path) -> Tuple[Path, Path]:
+    release_dir = base_dir / "build" / "msvc-vs2026" / "bin" / "Release"
 
-    shared_numbers = (
-        numbered_files["baseline_accuracy"].keys()
-        & numbered_files["optimized_accuracy"].keys()
-    )
-    if not shared_numbers:
-        raise FileNotFoundError(
-            "No matching baseline_accuracy_<number>.csv and "
-            f"optimized_accuracy_<number>.csv files found in {numerical_error_dir}"
-        )
+    def latest_csv(directory: Path, prefix: str) -> Path:
+        pattern = re.compile(rf"{re.escape(prefix)}_\d+\.csv")
+        files = [
+            path for path in directory.glob(f"{prefix}_*.csv")
+            if path.is_file() and pattern.fullmatch(path.name)
+        ]
+        if not files:
+            raise FileNotFoundError(f"Không tìm thấy {prefix}_*.csv trong {directory}")
+        return max(files, key=lambda path: path.stat().st_mtime_ns)
 
-    number = max(shared_numbers)
-    return (
-        numbered_files["baseline_accuracy"][number],
-        numbered_files["optimized_accuracy"][number],
+    baseline = latest_csv(
+        release_dir / "gravity_sim_3Dgrid_baseline" / "numerical_error",
+        "baseline_accuracy",
     )
+    optimized = latest_csv(
+        release_dir / "gravity_sim_3Dgrid" / "numerical_error",
+        "optimized_accuracy",
+    )
+    return baseline, optimized
 
 
 def create_run_directory(numerical_error_dir: Path) -> Path:
@@ -410,7 +405,9 @@ def main() -> int:
     numerical_error_dir = base_dir / "numerical_error"
     if len(sys.argv) == 1:
         try:
-            baseline_path, optimized_path = find_latest_input_pair(numerical_error_dir)
+            baseline_path, optimized_path = find_latest_input_pair(base_dir)
+            print(f"Baseline: {baseline_path}")
+            print(f"Optimized: {optimized_path}")
         except FileNotFoundError as error:
             print(error, file=sys.stderr)
             return 1
