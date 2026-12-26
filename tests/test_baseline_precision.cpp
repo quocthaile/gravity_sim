@@ -1,5 +1,5 @@
 #define main baseline_application_main
-#include "../src/gravity_sim_3Dgrid_baseline.cpp"
+#include "../src/baseline/gravity_sim_3Dgrid.cpp"
 #undef main
 
 int main()
@@ -27,7 +27,7 @@ int main()
         return 1;
     }
 
-    auto objects = CreateObjects("input/default_objects.csv", 0);
+    auto objects = CreateObjects("src/input/default_objects.csv", 0);
     bool passed = objects.size() >= 3;
     if (passed)
     {

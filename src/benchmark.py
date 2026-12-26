@@ -330,11 +330,11 @@ def find_latest_input_pair(base_dir: Path) -> Tuple[Path, Path]:
         return max(files, key=lambda path: path.stat().st_mtime_ns)
 
     baseline = latest_csv(
-        release_dir / "gravity_sim_3Dgrid_baseline" / "numerical_error",
+        release_dir / "baseline" / "numerical_error",
         "baseline_accuracy",
     )
     optimized = latest_csv(
-        release_dir / "gravity_sim_3Dgrid" / "numerical_error",
+        release_dir / "mass_aggregation" / "numerical_error",
         "optimized_accuracy",
     )
     return baseline, optimized

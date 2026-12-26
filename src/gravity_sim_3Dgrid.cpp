@@ -1,6 +1,7 @@
 #include "frame_performance.hpp"
 #include "Modes.hpp"
 #include "gravity_sim_3Dgrid_function.hpp"
+#include "runtime_directory.hpp"
 #include "trajectory_csv.hpp"
 #include <chrono>
 #include <exception>
@@ -278,6 +279,9 @@ int NormalSimulation(GLFWwindow *window) { return RunSimulation(window, nullptr,
 int main()
 try
 {
+    if (!gravity::use_executable_directory())
+        return 1;
+
     GLFWwindow *window = StartGLU();
     if (window == nullptr)
         return 1;

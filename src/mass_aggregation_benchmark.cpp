@@ -1,4 +1,5 @@
 #include "gravity_sim_3Dgrid_function.hpp"
+#include "runtime_directory.hpp"
 
 #include <algorithm>
 #include <array>
@@ -258,6 +259,9 @@ std::string RunMassAggregationBenchmark(GLuint boundingBoxShaderProgram,
 
 int main()
 {
+    if (!gravity::use_executable_directory())
+        return 1;
+
     GLFWwindow *window = StartGLU(true);
     if (window == nullptr)
     {

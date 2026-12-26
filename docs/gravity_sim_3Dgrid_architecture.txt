@@ -4,93 +4,42 @@ GRAVITY SIMULATION PROJECT DOCUMENTATION
 1. PROJECT OVERVIEW
 -------------------
 
-This project is a C++23 OpenGL gravity simulation. It builds two production
-applications:
-
-    gravity_sim_3Dgrid
-    gravity_sim_3Dgrid_baseline
-
-The Phase 2 validation executable is a separate test target enabled by
-`BUILD_TESTING`.
-
-The 3D grid simulation combines:
-
-- CPU-side Newtonian body simulation.
-- GPU-side rendering of spherical bodies.
-- GPU-side deformation of a visual grid using an OpenGL 4.3 vertex shader.
-- GLFW for window creation and input handling.
-- GLEW for OpenGL function loading.
-- GLM for vectors and matrices.
-- CMake and vcpkg for configuration and dependency management.
-
-The simulation uses world-space distances in the scene and converts them to
-meters in selected physics calculations by multiplying by 1000.0.
+GravitySim builds three independent C++20 simulations and an octree
+benchmark with OpenGL, GLEW, GLFW and GLM. The current snapshot layout
+and build commands are below. Sections 3-8 and 10 describe an earlier
+grid implementation and retain its original examples and limitations.
+See README.md and docs/build_and_test.md for the current runtime contract.
 
 
 2. PROJECT STRUCTURE
 --------------------
 
-Root files:
+CMakeLists.txt, CMakePresets.json and vcpkg.json configure all four targets.
+Each simulation has gravity_sim_3Dgrid.cpp, include/ and input/ under
+its own source root. Both GPU simulations also have a shaders/ directory.
 
-    CMakeLists.txt
-        Configures the C++23 project, dependencies, executable targets,
-        compiler warnings, and shader deployment.
+    src/baseline/
+        baseline, CPU Direct N-body with embedded GLSL 330 shaders.
 
-    CMakePresets.json
-        Stores reusable CMake configure/build presets.
+    src/cpu_hotpath_gpu_memory/
+        cpu_hotpath_gpu_memory, GPU Direct N-body.
+        Local gravity_sim_3Dgrid_function.cpp and gpu_memory_manager.cpp
+        implement this snapshot's uniforms, buffers and state transitions.
 
-    vcpkg.json
-        Declares external dependencies managed by vcpkg.
+    src/
+        mass_aggregation, the active Barnes-Hut simulation.
+        mass_aggregation_benchmark.cpp is a separate executable entry point.
+        Both targets link gravity_active_core, which contains the active
+        gravity_sim_3Dgrid_state.cpp, gravity_sim_3Dgrid_function.cpp and
+        gpu_memory_manager.cpp. The benchmark generates its own input.
 
-Source files:
+    src/legacy/
+        Historical sources outside the build.
 
-    src/legacy/3D_test.cpp
-        Legacy standalone 3D test source; retained but not configured as a CMake target.
-
-    src/legacy/gravity_sim.cpp
-        Earlier or alternative implementation source; retained but not configured as a CMake target.
-
-    src/gravity_sim_3Dgrid.cpp
-        Main entry point for the 3D grid simulation. It contains shader file
-        loading, global simulation state definitions, and the main render and
-        simulation loop.
-
-    include/gravity_sim_3Dgrid_function.hpp
-        Shared declarations, the Object class, the CPU SSBO data structure,
-        constants, and extern declarations for shared state.
-
-    src/gravity_sim_3Dgrid_function.cpp
-        Implementations for window setup, shader compilation, OpenGL buffer
-        creation, callbacks, camera updates, grid generation, cleanup, and
-        random orbiting body generation.
-
-Shader files:
-
-    shaders/grid.vert
-        Deforms grid vertices on the GPU and applies model, view, and
-        projection transforms.
-
-    shaders/grid.frag
-        Outputs the color supplied through the objectColor uniform.
-
-    shaders/grid.comp
-        Computes the grid deformation from the object state on the GPU.
-
-Build output:
-
-    build/msys2-gcc-debug/
-        MSYS2 GCC/MinGW debug build output.
-
-    build/msvc-vs2026/Debug/
-        Visual Studio 2026 x64 debug build output.
-
-After building gravity_sim_3Dgrid, CMake copies the GLSL files into a
-shaders directory beside the executable. The application expects these paths
-relative to its working directory:
-
-    shaders/grid.vert
-    shaders/grid.frag
-    shaders/grid.comp
+    build/msvc-vs2026/bin/<configuration>/<target>/
+        Executable, runtime libraries, shaders/ for GPU targets and input/
+        for simulations.
+        Each executable sets its working directory to this folder.
 
 
 3. MAIN RUNTIME COMPONENTS
@@ -368,10 +317,8 @@ CreateShaderProgram performs these steps:
 4. Create and link the shader program.
 5. Delete the temporary shader objects.
 
-CMake includes the shader files in the gravity_sim_3Dgrid target and uses a
-POST_BUILD command to copy them into the executable's shaders directory.
-This keeps shader code separate from C++ and allows shader edits without
-embedding large raw string literals in the source file.
+Each GPU application depends on a shader staging target with an explicit list
+of files. CMake copy_if_different refreshes them even on shader-only edits.
 
 
 8. NAMING CONVENTION
@@ -422,18 +369,14 @@ applicable.
 9. BUILD AND RUN NOTES
 ----------------------
 
-Set `VCPKG_ROOT` to the root of your vcpkg checkout, then configure and build the debug target with:
+Set VCPKG_ROOT to the root of your vcpkg checkout, then run
 
-    cmake --preset msys2-gcc-debug
-    cmake --build --preset build-msys2-gcc-debug --target gravity_sim_3Dgrid
+    cmake --preset msvc-vs2026
+    cmake --build --preset MSVC-Debug --target mass_aggregation
+    build/msvc-vs2026/bin/Debug/mass_aggregation/mass_aggregation.exe
 
-The executable must be launched with a working directory that contains the
-runtime shader paths, or from the build output directory after the CMake
-POST_BUILD copy has completed:
-
-    shaders/grid.vert
-    shaders/grid.frag
-    shaders/grid.comp
+The executable resolves shader and input paths relative to its own folder.
+See docs/build_and_test.md for CTest and runtime validation.
 
 Required runtime dependencies are provided by the configured GLFW, GLEW,
 GLM, and OpenGL packages.

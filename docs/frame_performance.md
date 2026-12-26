@@ -1,9 +1,8 @@
 # Hướng dẫn tích hợp đo hiệu năng một bước mô phỏng
 
-Hướng dẫn này chưa thay đổi hai chương trình mô phỏng. Các vị trí dòng dưới đây
-ứng với phiên bản hiện tại. Chạy Release, không tạm dừng hay tương tác trong lúc
-đo. Hai chương trình cần đọc cùng một file đầu vào, dùng cùng `dt`, epsilon và
-số vật thể; ghi lại `theta` của Barnes–Hut.
+Với các snapshot hiện tại, xem [hướng dẫn build và kiểm thử](build_and_test.md).
+Nhấn phím **1** để đo 960 bước với `BeginBenchmark(0, 960)`. Những đoạn mã và số dòng
+bên dưới mô tả phương án tích hợp trước đây, trong đó có ví dụ bỏ qua 1.000 bước.
 
 `BeginBenchmark(1000, 960)` bỏ qua 1.000 **bước mô phỏng** đầu và đo 960 bước
 tiếp theo. Khi không pause và mỗi frame thực hiện một bước, đây là các frame
@@ -15,11 +14,10 @@ này chưa được thực hiện ở đây.
 
 ## 1. Chuẩn bị giống nhau
 
-Trong [baseline](../src/gravity_sim_3Dgrid_baseline.cpp) dòng 331 và
-[Barnes–Hut](../src/gravity_sim_3Dgrid.cpp) dòng 39, thay `CreateObjects({}, 198)`
-bằng `LoadObjectsFromInputFile(kObjectInputFilePath)` để cùng đọc
-`input/default_objects.csv`. Chạy cả hai với thư mục làm việc là gốc repository
-và kiểm tra số lượng vật thể. Không tạo thêm vật thể trong lúc đo.
+[Baseline](../src/baseline/gravity_sim_3Dgrid.cpp) và [Barnes–Hut](../src/gravity_sim_3Dgrid.cpp)
+đọc các bản CSV riêng cạnh executable. Muốn dùng cùng cảnh, tạo dữ liệu với
+`python src/input.py --variant all --count 30 --seed 123` rồi build lại Release.
+Kiểm tra số lượng vật thể và giữ nguyên cảnh trong lúc đo.
 
 Thêm `#include "frame_performance.hpp"` vào cả hai file. Sau khi tạo OpenGL
 context và khởi tạo GLEW thành công, trước vòng lặp chính, thêm:
@@ -48,7 +46,7 @@ muốn so sánh latency với overhead tối thiểu; chạy lần riêng để 
 
 ## 2. Baseline: đặt phạm vi đo
 
-Trong [baseline](../src/gravity_sim_3Dgrid_baseline.cpp):
+Trong [baseline](../src/baseline/gravity_sim_3Dgrid.cpp):
 
 1. Tại dòng 418, thay đồng hồ `startNBodyTime` bằng:
 
@@ -125,7 +123,7 @@ tổng bao gồm chi phí gửi lệnh và chờ, nhưng không bao gồm lần 
 
 ## 4. Barnes–Hut: query các bước bên trong
 
-Trong [gravity_sim_3Dgrid_function.hpp](../include/gravity_sim_3Dgrid_function.hpp)
+Trong [gravity_sim_3Dgrid_function.hpp](../src/include/gravity_sim_3Dgrid_function.hpp)
 gần dòng 151, khai báo `class FramePerformance;` và thêm đối số cuối
 `FramePerformance *performance` vào khai báo `RunBarnesHutStateTransition`.
 Thêm cùng đối số vào định nghĩa tại

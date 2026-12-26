@@ -148,3 +148,6 @@ _deps
 *.pdb
 
 *.drawio.bkp
+
+#Python cache files
+__pycache__/

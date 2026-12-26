@@ -1,0 +1,98 @@
+#version 440 core
+
+layout(local_size_x = 64) in;
+
+struct ObjectState
+{
+    dvec4 position;
+    dvec4 velocity;
+};
+
+struct ObjectControl
+{
+    uint initializing;
+    uint launched;
+    uint target;
+    uint id;
+};
+
+struct ObjectAcceleration
+{
+    dvec4 acceleration;
+};
+
+struct ObjectCollision
+{
+    uint overlapCount;
+};
+
+layout(std430, binding = 0) readonly buffer CurrentStateBuffer { ObjectState currentState[]; };
+layout(std430, binding = 1) writeonly buffer NextStateBuffer { ObjectState nextState[]; };
+layout(std430, binding = 3) readonly buffer ObjectControlBuffer { ObjectControl controls[]; };
+layout(std430, binding = 13) readonly buffer ObjectAccelerationBuffer
+{
+    ObjectAcceleration accelerations[];
+};
+layout(std430, binding = 15) readonly buffer ObjectCollisionBuffer
+{
+    ObjectCollision collisions[];
+};
+
+layout(std430, binding = 2) readonly buffer ObjectPhysicalBuffer { dvec4 massDensity[]; };
+layout(std430, binding = 12) readonly buffer ObjectDerivedBuffer { dvec4 radiusRs[]; };
+uniform double u_G;
+
+uniform uint u_objectCount;
+uniform uint u_paused;
+uniform double u_dt;
+uniform double u_epsilon;
+
+void main()
+{
+    uint objectIndex = gl_GlobalInvocationID.x;
+    if (objectIndex >= u_objectCount)
+    {
+        return;
+    }
+
+    ObjectState source = currentState[objectIndex];
+    if (controls[objectIndex].initializing == 0u && u_paused == 0u)
+    {
+        dvec3 velocity = source.velocity.xyz;
+        if (collisions[objectIndex].overlapCount == 0u)
+        {
+            velocity += accelerations[objectIndex].acceleration.xyz * u_dt;
+        }
+        else
+        {
+            for (uint j = 0u; j < u_objectCount; ++j)
+            {
+                if (j == objectIndex || controls[j].initializing != 0u)
+                    continue;
+
+                dvec3 delta = currentState[j].position.xyz - source.position.xyz;
+                double d = length(delta);
+                if (d <= 0.0)
+                    continue;
+
+                dvec3 direction = delta / d;
+                d *= 1000.0;
+                double denominator = d * d + u_epsilon * u_epsilon;
+
+                double Gforce = (u_G * massDensity[objectIndex].x * massDensity[j].x) / denominator;
+                double acc1 = Gforce / massDensity[objectIndex].x;
+                dvec3 acc = direction * acc1;
+
+                velocity += acc * u_dt;
+                if (length(delta) < radiusRs[objectIndex].x + radiusRs[j].x)
+                    velocity *= -0.2;
+            }
+        }
+        nextState[objectIndex].position =
+            dvec4(source.position.xyz + velocity * u_dt, source.position.w);
+        nextState[objectIndex].velocity = dvec4(velocity, source.velocity.w);
+        return;
+    }
+
+    nextState[objectIndex] = source;
+}

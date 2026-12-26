@@ -16,13 +16,14 @@ Việc kiểm thử gồm 3 giai đoạn theo thứ tự:
 
 Sử dụng các thành phần hiện có trong repository:
 
-- `src/gravity_sim_3Dgrid_baseline.cpp`: chương trình Direct N-body CPU, dùng làm kết quả tham chiếu.
+- `src/baseline/gravity_sim_3Dgrid.cpp`: chương trình Direct N-body CPU, dùng làm kết quả tham chiếu.
 - `src/gravity_sim_3Dgrid.cpp`: chương trình Barnes–Hut GPU cần đánh giá.
 - `src/gravity_sim_3Dgrid_function.cpp`: các hàm hỗ trợ tạo vật thể và xử lý mô phỏng GPU cho `src/gravity_sim_3Dgrid.cpp`.
-- `shaders/mass_aggregation.comp`: shader thực hiện Mass Aggregation.
-- `shaders/barnes_hut.comp`: shader tính gia tốc bằng Barnes–Hut.
-- `shaders/integrate.comp`: shader cập nhật trạng thái vật thể.
-- `error_utils.cpp`: triển khai các hàm tính toán sai số.
+- `src/shaders/mass_aggregation.comp`: shader thực hiện Mass Aggregation.
+- `src/shaders/barnes_hut.comp`: shader tính gia tốc bằng Barnes–Hut.
+- `src/shaders/integrate.comp`: shader cập nhật trạng thái vật thể.
+- `src/benchmark.py` tính các đại lượng sai số từ hai tệp quỹ đạo Release.
+- `src/mass_aggregation_benchmark.cpp` tự tạo dữ liệu để kiểm tra 28 trường hợp.
 
 Trước khi triển khai, hãy đọc lại các file trên và xác định luồng xử lý thực tế. Ưu tiên tái sử dụng các hàm, cấu trúc dữ liệu và shader hiện có. Không viết lại toàn bộ chương trình mô phỏng nếu không cần thiết.
 
@@ -42,26 +43,19 @@ Mỗi vật thể phải có các thông tin tương ứng:
 
 Không chỉ dựa vào việc hai chương trình sử dụng cùng random seed. Hãy tạo dữ liệu đầu vào một lần, sau đó cung cấp cùng dữ liệu đó cho cả Direct N-body và Barnes–Hut.
 
-Tạo lại `input/default_objects.csv` từ thư mục gốc repository:
+Trong bản sao thử nghiệm, tạo cùng một cảnh 32 vật thể cho cả ba phiên bản và build lại.
 
 ```powershell
-python src\input.py
-python src\input.py --count 30 --seed 123
+python src/input.py --variant all --count 30 --seed 123
+cmake --build --preset MSVC-Release --parallel
 ```
 
-Lệnh đầu tạo 32 vật thể ngẫu nhiên sau 2 vật thể mặc định (34 vật thể tổng cộng);
-`--count` là số vật thể ngẫu nhiên, nên lệnh thứ hai tạo 32 vật thể tổng cộng.
-Tệp CSV bị ghi đè mỗi lần chạy. Cả baseline và chương trình GPU đọc cùng tệp này.
-
-Generator dùng cùng khoảng phân bố và công thức với `CreateRandomOrbiters` cho bán kính
-trên mặt phẳng XZ 4.000–12.000, độ nghiêng -0,15–0,15, tốc độ tiếp tuyến 120–260,
-và khối lượng 1e20–3e23. Mật độ được chọn ngẫu nhiên đồng đều từ 600–6000 kg/m³,
-khác với giá trị 3344 cố định của C++; hai vật thể mặc định giữ nguyên mật độ.
-Mật độ dùng bộ sinh riêng theo seed để không thay đổi vị trí, vận tốc và khối lượng
-đã sinh với cùng seed. Vận tốc được chọn ngẫu nhiên, không tính từ
-khối lượng trung tâm, nên không đảm bảo quỹ đạo ổn định. Python và C++ không tạo
-cùng dãy số ngẫu nhiên dù cùng seed 123; cần dùng cùng CSV để so sánh. Màu không
-được lưu vì định dạng CSV chỉ chứa vị trí, vận tốc, khối lượng và mật độ.
+Lệnh `--variant all` ghi đè ba bản `input/default_objects.csv` trong `src/baseline/`,
+`src/cpu_hotpath_gpu_memory/` và `src/`. Nếu bỏ `--variant`, chỉ `src/input/default_objects.csv`
+được cập nhật. Số vật thể là 2 cộng `--count`, mặc định là 2.
+CSV có 11 cột gồm vị trí, vận tốc, khối lượng, mật độ và RGB. Bản CPU Hot Path + GPU Memory
+đọc tám cột vật lý khi có `--shared-input`. Xem [hướng dẫn kiểm thử](build_and_test.md)
+để biết đường dẫn kết quả của từng target và cách chạy `src/benchmark.py`.
 
 Khi so sánh kết quả, phải đối chiếu vật thể theo ID, không dựa vào vị trí của vật thể trong mảng.
 
@@ -92,7 +86,7 @@ Sử dụng cùng thiết lập cho hai chương trình:
 - Timestep: `dt = 1.0 / 96.0`.
 - Tổng thời gian mô phỏng: `T = 10.0` giây.
 - Tổng số bước mô phỏng: 960.
-- Lấy mẫu quỹ đạo: mỗi 96 bước, tương ứng mỗi 1 giây.
+- Ở chế độ 2, Baseline và Mass Aggregation ghi từng bước từ 0 đến 960. Bản CPU Hot Path + GPU Memory lấy mẫu vị trí mỗi 96 khung hình.
 - Chạy ít nhất 3 lần với cùng một cấu hình để kiểm tra tính nhất quán của kết quả.
 
 Đối với Barnes–Hut, kiểm thử thêm các giá trị:
