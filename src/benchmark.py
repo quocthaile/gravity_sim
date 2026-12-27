@@ -32,6 +32,7 @@ class ErrorSample:
     dz: float
     error: float
     squared_error: float
+    reference_squared: float
     relative_error: float
 
 
@@ -132,11 +133,9 @@ def calculate_error(reference: Position, candidate: Position) -> ErrorSample:
     dz = reference.z - candidate.z
     squared_error = dx * dx + dy * dy + dz * dz
     error = math.sqrt(squared_error)
-    reference_norm = math.sqrt(
-        reference.x * reference.x + reference.y * reference.y + reference.z * reference.z
-    )
-    relative_error = calculate_relative_error(error, reference_norm)
-    return ErrorSample(dx, dy, dz, error, squared_error, relative_error)
+    reference_squared = reference.x**2 + reference.y**2 + reference.z**2
+    relative_error = calculate_relative_error(error, math.sqrt(reference_squared))
+    return ErrorSample(dx, dy, dz, error, squared_error, reference_squared, relative_error)
 
 def calculate_rmse(errors: List[ErrorSample]) -> float:
     return math.sqrt(sum(sample.squared_error for sample in errors) / len(errors))
@@ -212,11 +211,6 @@ def write_quantity_results(
                 f"{format_value(sample.error)},{format_value(sample.relative_error)}"
             )
             stats = time_stats[(key[0], key[1])]
-            nrmse = (
-                calculate_nrmse(by_time[(key[0], key[1])], baseline_rms_radius)
-                if quantity == "position" and baseline_rms_radius is not None
-                else math.nan
-            )
             out.write(
                 original_line + "," + ",".join(map(format_metric, stats)) + "\n"
             )
@@ -229,7 +223,7 @@ def write_quantity_results(
     for (time_index, step), stats in sorted(time_stats.items()):
         nrmse = stats[1]
         summary_rows.append(
-            (quantity, format_metric(time_index), step, len(by_time[(time_index, step)]), stats[1],)
+            (quantity, format_metric(time_index), step, len(by_time[(time_index, step)]), *stats)
         )
         if quantity == "position":
             print(
