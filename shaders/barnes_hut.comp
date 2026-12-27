@@ -51,6 +51,10 @@ layout(std430, binding = 0) readonly buffer CurrentStateBuffer
 {
     ObjectState objects[];
 };
+layout(std430, binding = 1) writeonly buffer NextStateBuffer
+{
+    ObjectState nextState[];
+};
 layout(std430, binding = 2) readonly buffer ObjectPhysicalBuffer
 {
     ObjectPhysical physical[];
@@ -84,6 +88,7 @@ uniform uint u_objectCount;
 uniform double u_gravitationalConstant;
 uniform double u_epsilon;
 uniform double u_theta;
+uniform double u_dt;
 
 const uint kStatusEmpty = 2u;
 const uint kStatusValid = 3u;
@@ -132,7 +137,8 @@ void main()
     }
 
     dvec3 targetPosition = objects[targetIndex].position.xyz;
-    dvec3 totalAcceleration = vec3(0.0);
+    dvec3 totalAcceleration = dvec3(0.0);
+    dvec3 velocity = objects[targetIndex].velocity.xyz;
     uint stack[kMaxTraversalStack];
     uint stackSize = 1u;
     stack[0] = 0u;
@@ -200,6 +206,7 @@ void main()
                 double Gforce = u_gravitationalConstant * targetMass * sourceMass / denominator;
                 double acc1 = Gforce / targetMass;
                 totalAcceleration += direction * acc1;
+                velocity += acc * u_dt;
             }
             continue;
         }
