@@ -180,6 +180,8 @@ void InitializeComputeUniformLocations(const ShaderPrograms &programs,
         getRequiredLocation(programs.barnesHutCompute, "barnesHutCompute", "u_epsilon");
     locations.barnesHutTheta =
         getRequiredLocation(programs.barnesHutCompute, "barnesHutCompute", "u_theta");
+    locations.barnesHutDt = 
+        getRequiredLocation(programs.barnesHutCompute, "barnesHutCompute", "u_dt");
     locations.collisionObjectCount =
         getRequiredLocation(programs.collisionCompute, "collisionCompute", "u_objectCount");
 
@@ -1523,7 +1525,7 @@ void RunMassAggregation(GLuint computeShaderProgram, size_t objectCount, bool va
 }
 
 void RunBarnesHutCompute(GLuint computeShaderProgram, const ComputeUniformLocations &locations,
-                         size_t objectCount, double epsilon, double theta)
+                         size_t objectCount, double epsilon, double theta, double timeStep)
 {
     if (objectCount == 0)
     {
@@ -1542,6 +1544,7 @@ void RunBarnesHutCompute(GLuint computeShaderProgram, const ComputeUniformLocati
     glUniform1d(locations.barnesHutGravitationalConstant, kGravitationalConstant);
     glUniform1d(locations.barnesHutEpsilon, epsilon);
     glUniform1d(locations.barnesHutTheta, theta);
+    glUniform1d(locations.barnesHutDt, timeStep);
     glDispatchCompute(groupCountX, 1, 1);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
@@ -1674,11 +1677,10 @@ void RunBarnesHutStateTransition(GLuint barnesHutShaderProgram, GLuint collision
     }
 
     glMemoryBarrier(GL_CLIENT_MAPPED_BUFFER_BARRIER_BIT);
-    // RunBarnesHutCompute(barnesHutShaderProgram, locations, objectCount, epsilon, theta);
     using Stage = FramePerformance::GpuStage;
     RunGpuStage(
         timer, Stage::BarnesHutTraversal, [&]
-        { RunBarnesHutCompute(barnesHutShaderProgram, locations, objectCount, epsilon, theta); });
+        { RunBarnesHutCompute(barnesHutShaderProgram, locations, objectCount, epsilon, theta, timeStep); });
 
     if (!paused && trajectory != nullptr)
     {

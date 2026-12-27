@@ -41,7 +41,7 @@ Key = Tuple[float, int, int]
 SummaryRow = Tuple[str, str, Union[int, str], int, float, float, float, float]
 TRAJECTORY_HEADER = [
     "time", "step", "object_id", "px", "py", "pz", "vx", "vy", "vz",
-    "ax", "ay", "az", "fx", "fy", "fz",
+    "ax", "ay", "az", "fx", "fy", "fz", "rms_radius",
 ]
 QUANTITY_SELECTORS: Dict[str, Callable[[Sample], Optional[Position]]] = {
     "position": lambda sample: sample.position,
@@ -73,13 +73,12 @@ def read_csv(filename: Path, samples: Dict[Key, Sample]) -> bool:
     with file:
         reader = csv.reader(file)
         header = next(reader, None)
-        if header is None or len(header) not in (6, 15, 16):
-            print(f"Invalid CSV header: {filename}", file=sys.stderr)
-            return False
-        if len(header) in (15, 16) and header not in (
-            TRAJECTORY_HEADER, TRAJECTORY_HEADER + ["rms_radius"]
-        ):
-            print(f"Invalid trajectory CSV header: {filename}", file=sys.stderr)
+        if header != TRAJECTORY_HEADER:
+            print(
+                f"Invalid CSV header: {filename}. "
+                f"Expected: {','.join(TRAJECTORY_HEADER)}",
+                file=sys.stderr
+            )
             return False
 
         for row in reader:
@@ -99,14 +98,17 @@ def read_csv(filename: Path, samples: Dict[Key, Sample]) -> bool:
                 if not math.isfinite(time_index) or not all(math.isfinite(value) for value in values):
                     raise ValueError("Non-finite CSV value")
                 position = Position(*values[0:3])
-                rms_radius = values[12] if len(row) == 16 else None
-                if rms_radius is not None and rms_radius < 0.0:
+                rms_radius = values[12]
+                if rms_radius < 0.0:
                     raise ValueError("Negative RMS radius")
-                sample = Sample(position, rms_radius=rms_radius)
-                if len(row) in (15, 16):
-                    sample.velocity = Position(*values[3:6])
-                    sample.acceleration = Position(*values[6:9])
-                    sample.gravity_force = Position(*values[9:12])
+
+                sample = Sample(
+                    position=position,
+                    velocity=Position(*values[3:6]),
+                    acceleration=Position(*values[6:9]),
+                    gravity_force=Position(*values[9:12]),
+                    rms_radius=rms_radius,
+                )
             except ValueError:
                 print(f"Invalid CSV line: {line}", file=sys.stderr)
                 return False
@@ -138,7 +140,7 @@ def calculate_error(reference: Position, candidate: Position) -> ErrorSample:
     return ErrorSample(dx, dy, dz, error, squared_error, reference_squared, relative_error)
 
 def calculate_rmse(errors: List[ErrorSample]) -> float:
-    return math.sqrt(sum(sample.squared_error for sample in errors) / len(errors))
+    return math.sqrt(math.fsum(sample.squared_error for sample in errors) / len(errors))
 
 def calculate_nrmse(
     errors: List[ErrorSample], rmse: float, position_radius: Optional[float]
@@ -155,7 +157,7 @@ def calculate_max_absolute_error(errors: List[ErrorSample]) -> float:
     return max(sample.error for sample in errors)
 
 def calculate_mean_absolute_error(errors: List[ErrorSample]) -> float:
-    return sum(sample.error for sample in errors) / len(errors)
+    return math.fsum(sample.error for sample in errors) / len(errors)
 
 def summarize(
     errors: List[ErrorSample], position_radius: Optional[float]
@@ -381,14 +383,7 @@ def main() -> int:
             )
             return 1
 
-    baseline_full = next(iter(baseline.values())).velocity is not None
-    optimized_full = next(iter(optimized.values())).velocity is not None
-    if baseline_full != optimized_full:
-        print("Baseline and optimized CSV formats differ.", file=sys.stderr)
-        return 1
-    quantities = tuple(QUANTITY_SELECTORS) if baseline_full else ("position",)
-    if not baseline_full:
-        print("Position-only CSV: other quantities cannot be compared.", file=sys.stderr)
+    quantities = tuple(QUANTITY_SELECTORS)
     try:
         run_dir = write_results(numerical_error_dir, baseline, optimized, quantities)
         print(f"Benchmark results saved to: {run_dir}")

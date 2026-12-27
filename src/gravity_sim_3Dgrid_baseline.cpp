@@ -170,7 +170,7 @@ class Object
         double distance = std::sqrt(dx * dx + dy * dy + dz * dz);
         if (other.radius + this->radius > distance)
         {
-            return -0.2;
+            return 0.0;
         }
         return 1.0;
     }

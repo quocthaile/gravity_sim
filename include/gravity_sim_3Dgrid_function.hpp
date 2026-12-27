@@ -67,6 +67,7 @@ struct ComputeUniformLocations
     GLint barnesHutGravitationalConstant = -1;
     GLint barnesHutEpsilon = -1;
     GLint barnesHutTheta = -1;
+    GLint barnesHutDt = -1;
 
     GLint collisionObjectCount = -1;
 
@@ -139,7 +140,7 @@ struct MassAggregationValidation
 
 MassAggregationValidation ValidateMassAggregation(std::size_t objectCount);
 void RunBarnesHutCompute(GLuint computeShaderProgram, const ComputeUniformLocations &locations,
-                         size_t objectCount, double epsilon, double theta);
+                         size_t objectCount, double epsilon, double theta, double timeStep);
 void RunCollisionCompute(GLuint computeShaderProgram, const ComputeUniformLocations &locations,
                          size_t objectCount);
 // void RunNBodyCompute(GLuint computeShaderProgram, const ComputeUniformLocations &locations,
