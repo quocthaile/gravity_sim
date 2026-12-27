@@ -39,7 +39,7 @@ def generate_orbiters(count, seed):
             0.0,
             math.cos(angle) * speed,
             mass,
-            density_rng.uniform(0.1, 1.0),
+            density_rng.uniform(600.0, 6000.0),
             0.2 + 0.8 * ((i * 7) % 5) / 4.0,   # red
             0.2 + 0.8 * ((i * 11) % 5) / 4.0,  # green
             0.2 + 0.8 * ((i * 13) % 5) / 4.0,  # blue
@@ -48,7 +48,7 @@ def generate_orbiters(count, seed):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--count", type=nonnegative_int, default=0,
+    parser.add_argument("--count", type=nonnegative_int, default=30,
                         help="number of random orbiters (default: 32)")
     parser.add_argument("--seed", type=int, default=123, help="random seed (default: 123)")
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT,

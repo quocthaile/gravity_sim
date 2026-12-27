@@ -1665,7 +1665,8 @@ void RunBarnesHutStateTransition(GLuint barnesHutShaderProgram, GLuint collision
                                  GLuint integrateShaderProgram,
                                  const ComputeUniformLocations &locations, size_t objectCount,
                                  double epsilon, double theta, bool paused, double timeStep,
-                                 TrajectoryCsv *trajectory, std::size_t simulationStep, FramePerformance *timer)
+                                 TrajectoryCsv *trajectory, std::size_t simulationStep,
+                                 FramePerformance *timer)
 {
     if (objectCount == 0)
     {
@@ -1709,7 +1710,6 @@ void RunBarnesHutStateTransition(GLuint barnesHutShaderProgram, GLuint collision
     }
     // RunCollisionCompute(collisionShaderProgram, locations, objectCount);
     // RunIntegration(integrateShaderProgram, locations, objectCount, paused, timeStep, epsilon);
-    
 
     RunGpuStage(timer, Stage::Collision,
                 [&] { RunCollisionCompute(collisionShaderProgram, locations, objectCount); });
@@ -2167,6 +2167,9 @@ std::vector<Object> CreateObjects(const std::string &objectFilePath, int randomO
             double velocityZ = 0.0;
             double mass = 0.0;
             double density = 3344.0;
+            float red = 0.0f;
+            float green = 0.0f;
+            float blue = 0.0f;
 
             if (!(values >> positionX >> separator && separator == ',' &&
                   values >> positionY >> separator && separator == ',' &&
@@ -2174,7 +2177,10 @@ std::vector<Object> CreateObjects(const std::string &objectFilePath, int randomO
                   values >> velocityX >> separator && separator == ',' &&
                   values >> velocityY >> separator && separator == ',' &&
                   values >> velocityZ >> separator && separator == ',' &&
-                  values >> mass >> separator && separator == ',' && values >> density))
+                  values >> mass >> separator && separator == ',' &&
+                  values >> density >> separator && separator == ',' &&
+                  values >> red >> separator && separator == ',' && values >> green >> separator &&
+                  separator == ',' && values >> blue))
             {
                 throw std::runtime_error("Invalid object data at line " +
                                          std::to_string(lineNumber) + " in " + objectFilePath);
@@ -2182,6 +2188,7 @@ std::vector<Object> CreateObjects(const std::string &objectFilePath, int randomO
 
             loadedObjects.emplace_back(glm::dvec3(positionX, positionY, positionZ),
                                        glm::dvec3(velocityX, velocityY, velocityZ), mass, density);
+            loadedObjects.back().color = glm::vec4(red, green, blue, 1.0f);
         }
         return loadedObjects;
     }

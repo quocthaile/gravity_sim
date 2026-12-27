@@ -383,8 +383,11 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
     int numofFrames = 0;
     while (!glfwWindowShouldClose(window) && running == true)
     {
-         std::cout << "Frame: " << numofFrames << ", Delta Time: " << deltaTime << " s" <<
-         std::endl;
+        if (numofFrames <= 960)
+        {
+            std::cout << "Frame: " << numofFrames << ", Delta Time: " << deltaTime << " s"
+                      << std::endl;
+        }
         double currentFrame = glfwGetTime();
         deltaTime = currentFrame - lastFrame;
         lastFrame = currentFrame;
@@ -587,7 +590,7 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
         //     startLoopTime = CurrentFrameTime;
         //     frameCount = 0;
         // }
-         numofFrames++;
+        numofFrames++;
     }
     // trajectory.Close();
     if (accuracy)

@@ -66,7 +66,6 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
     if (performance)
         performance->RecordInitialization(glfwGetTime() - startTime, objectCount);
 
-    
     std::cout << "Initial object count: " << objectCount << std::endl;
 
     // Create shader programs, then initialize rendering uniforms and camera position.
@@ -117,7 +116,7 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
     // std::size_t simulationStep = 0;
     // TrajectoryCsv trajectory("optimized_accuracy");
     // // Main loop: runs until the window is closed or the simulation is stopped.
-     int numofFrames = 0;
+    int numofFrames = 0;
     // constexpr float barnesHutTheta = 0.5f;
 
     const auto numSteps = accuracy ? static_cast<std::size_t>(10.0 / dt) : 0;
@@ -138,8 +137,11 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
 
     while (!glfwWindowShouldClose(window) && running == true)
     {
-         std::cout << "Frame: " << numofFrames << ", Delta Time: " << deltaTime << " s" <<
-         std::endl;
+        if (numofFrames <= 960)
+        {
+            std::cout << "Frame: " << numofFrames << ", Delta Time: " << deltaTime << " s"
+                      << std::endl;
+        }
 
         // Calculate delta time for smooth motion and physics updates.
         double currentFrame = glfwGetTime(); // đổi từ float qua double
@@ -207,15 +209,12 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
                 accuracy = nullptr;
             }
         }
-        RunGpuStage(timer, Stage::Grid,
-                    [&]
-                    {
-                        RunGridCompute(shaderPrograms.gridCompute, computeUniformLocations,
-                                       objectCount);
-                    });
-        RunGpuStage(timer, Stage::DrawGrid, [&] {
-            DrawGrid(shaderPrograms.gridRendering, gridVAO, gridIndexCount, uniformLocations);
-        });
+        RunGpuStage(
+            timer, Stage::Grid, [&]
+            { RunGridCompute(shaderPrograms.gridCompute, computeUniformLocations, objectCount); });
+        RunGpuStage(
+            timer, Stage::DrawGrid, [&]
+            { DrawGrid(shaderPrograms.gridRendering, gridVAO, gridIndexCount, uniformLocations); });
         RunGpuStage(timer, Stage::DrawObjects,
                     [&] { DrawObjects(shaderPrograms.objectRendering, objs); });
         // Swap buffers and poll for events.
@@ -241,7 +240,7 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
         //     startLoopTime = CurrentFrameTime;
         //     frameCount = 0;
         // }
-         numofFrames++;
+        numofFrames++;
 
         if (performance)
         {
