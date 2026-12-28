@@ -815,7 +815,7 @@ void ComputePipeline(const std::vector<glm::vec4> &gridVertices)
                              MappingMode::PersistentCoherent, sizeof(GpuObjectAcceleration),
                              objectStateCapacity});
     gpuMemoryManager.Create({BufferRole::ObjectRender, GL_SHADER_STORAGE_BUFFER,
-                             GpuStorageMode::GpuResident, CpuAccess::Write,
+                             GpuStorageMode::GpuResident, CpuAccess::ReadWrite,
                              MappingMode::PersistentCoherent, sizeof(GpuObjectRender),
                              objectStateCapacity});
     gpuMemoryManager.Create({BufferRole::ObjectCollision, GL_SHADER_STORAGE_BUFFER,

@@ -6,7 +6,7 @@
 
 namespace
 {
-constexpr const char *kObjectInputFilePath = "input\\default_objects.csv";
+constexpr const char *kObjectInputFilePath = "input/default_objects.csv";
 }
 
 // Simulation and compute configuration.

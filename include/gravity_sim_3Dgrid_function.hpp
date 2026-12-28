@@ -75,6 +75,7 @@ struct ComputeUniformLocations
     GLint nbodyObjectCount = -1;
     GLint nbodyGravitationalConstant = -1;
     GLint nbodyEpsilon = -1;
+    GLint nbodyDt = -1;
 
     GLint integrateObjectCount = -1;
     GLint integratePaused = -1;
@@ -145,7 +146,7 @@ void RunBarnesHutCompute(GLuint computeShaderProgram, const ComputeUniformLocati
 void RunCollisionCompute(GLuint computeShaderProgram, const ComputeUniformLocations &locations,
                          size_t objectCount);
 void RunNBodyCompute(GLuint computeShaderProgram, const ComputeUniformLocations &locations,
-                     size_t objectCount, double epsilon);
+                     size_t objectCount, double epsilon, double timeStep);
 void RunIntegration(GLuint computeShaderProgram, const ComputeUniformLocations &locations,
                     size_t objectCount, bool paused, double timeStep, double epsilon);
 void RunObjectStateSync(GLFWwindow *window, size_t &objectCount);
@@ -248,7 +249,7 @@ class Object
         double distance = std::pow(dx * dx + dy * dy + dz * dz, (1.0f / 2.0f));
         if (other.radius + this->radius > distance)
         {
-            return -0.2f;
+            return 0.0;
         }
         return 1.0f;
     }

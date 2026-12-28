@@ -10,7 +10,6 @@
 #include <sstream>
 #include <stdexcept>
 
-
 struct ObjectMesh
 {
     GLuint objectVAO = 0;
@@ -72,13 +71,14 @@ std::string LoadShaderSource(const std::string &filePath)
 
 void CreateShaderProgram(ShaderPrograms &shaderPrograms)
 {
-    shaderPrograms.gridRendering =
-        CreateGraphicsProgram("optimized_gpu/shaders_gpu/grid_gpu.vert", "optimized_gpu/shaders_gpu/grid_gpu.frag");
-    shaderPrograms.objectRendering =
-        CreateGraphicsProgram("optimized_gpu/shaders_gpu/objects_gpu.vert", "optimized_gpu/shaders_gpu/objects_gpu.frag");
+    shaderPrograms.gridRendering = CreateGraphicsProgram("optimized_gpu/shaders_gpu/grid_gpu.vert",
+                                                         "optimized_gpu/shaders_gpu/grid_gpu.frag");
+    shaderPrograms.objectRendering = CreateGraphicsProgram(
+        "optimized_gpu/shaders_gpu/objects_gpu.vert", "optimized_gpu/shaders_gpu/objects_gpu.frag");
     shaderPrograms.gridCompute = CreateComputeProgram("optimized_gpu/shaders_gpu/grid_gpu.comp");
     shaderPrograms.nbodyCompute = CreateComputeProgram("optimized_gpu/shaders_gpu/nbody_gpu.comp");
-    shaderPrograms.integrateCompute = CreateComputeProgram("optimized_gpu/shaders_gpu/integrate_gpu.comp");
+    shaderPrograms.integrateCompute =
+        CreateComputeProgram("optimized_gpu/shaders_gpu/integrate_gpu.comp");
 }
 
 void InitializeComputeUniformLocations(const ShaderPrograms &programs,
@@ -102,7 +102,8 @@ void InitializeComputeUniformLocations(const ShaderPrograms &programs,
         getRequiredLocation(programs.nbodyCompute, "nbodyCompute", "u_gravitationalConstant");
     locations.nbodyEpsilon =
         getRequiredLocation(programs.nbodyCompute, "nbodyCompute", "u_epsilon");
-
+    locations.nbodyDt = 
+        getRequiredLocation(programs.nbodyCompute, "nbodyCompute", "u_dt");
     locations.integrateObjectCount =
         getRequiredLocation(programs.integrateCompute, "integrateCompute", "u_objectCount");
     locations.integratePaused =
@@ -121,7 +122,7 @@ void InitializeComputeUniformLocations(const ShaderPrograms &programs,
 
 glm::mat4 CreateScenePerspectiveProjection()
 {
-    return glm::perspective(glm::radians(45.0f), 1920.0f / 1080.0f, 0.1f, 750000.0f);
+    return glm::perspective(glm::radians(45.0f), 800.0f / 600.0f, 0.1f, 750000.0f);
 }
 
 void InitializeGridRenderingUniforms(GLuint gridProgram, ShaderUniformLocations &uniformLocations)
@@ -213,7 +214,7 @@ GLFWwindow *StartGLU(bool hidden)
         glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
     }
     // Create a window with the specified dimensions and title.
-    GLFWwindow *window = glfwCreateWindow(1920, 1080, "GRAVITY SIMULATION - 3D GRID", NULL, NULL);
+    GLFWwindow *window = glfwCreateWindow(800, 600, "GRAVITY SIMULATION - 3D GRID", NULL, NULL);
     if (!window)
     {
         std::cerr << "Failed to create GLFW window." << std::endl;
@@ -241,7 +242,7 @@ GLFWwindow *StartGLU(bool hidden)
     PrintComputeLimits();
     // Enable depth testing and set the viewport dimensions.
     glEnable(GL_DEPTH_TEST);
-    glViewport(0, 0, 1920, 1080);
+    glViewport(0, 0, 800, 600);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     return window;
@@ -689,11 +690,11 @@ void ComputePipeline(const std::vector<glm::vec4> &gridVertices)
                              MappingMode::PersistentCoherent, sizeof(GpuObjectPhysical),
                              objectStateCapacity});
     gpuMemoryManager.Create({BufferRole::ObjectDerived, GL_SHADER_STORAGE_BUFFER,
-                             GpuStorageMode::GpuResident, CpuAccess::Write,
+                             GpuStorageMode::GpuResident, CpuAccess::ReadWrite,
                              MappingMode::PersistentCoherent, sizeof(GpuObjectDerived),
                              objectStateCapacity});
     gpuMemoryManager.Create({BufferRole::ObjectControl, GL_SHADER_STORAGE_BUFFER,
-                             GpuStorageMode::GpuResident, CpuAccess::Write,
+                             GpuStorageMode::GpuResident, CpuAccess::ReadWrite,
                              MappingMode::PersistentCoherent, sizeof(GpuObjectControl),
                              objectStateCapacity});
     gpuMemoryManager.Create({BufferRole::ObjectAcceleration, GL_SHADER_STORAGE_BUFFER,
@@ -701,7 +702,7 @@ void ComputePipeline(const std::vector<glm::vec4> &gridVertices)
                              MappingMode::PersistentCoherent, sizeof(GpuObjectAcceleration),
                              objectStateCapacity});
     gpuMemoryManager.Create({BufferRole::ObjectRender, GL_SHADER_STORAGE_BUFFER,
-                             GpuStorageMode::GpuResident, CpuAccess::Write,
+                             GpuStorageMode::GpuResident, CpuAccess::ReadWrite,
                              MappingMode::PersistentCoherent, sizeof(GpuObjectRender),
                              objectStateCapacity});
     gpuMemoryManager.Create({BufferRole::ObjectCollision, GL_SHADER_STORAGE_BUFFER,
@@ -719,7 +720,7 @@ void ComputePipeline(const std::vector<glm::vec4> &gridVertices)
 }
 
 void RunNBodyCompute(GLuint computeShaderProgram, const ComputeUniformLocations &locations,
-                     size_t objectCount, double epsilon)
+                     size_t objectCount, double epsilon, double timeStep)
 {
     if (objectCount == 0)
     {
@@ -734,6 +735,7 @@ void RunNBodyCompute(GLuint computeShaderProgram, const ComputeUniformLocations 
     glUniform1ui(locations.nbodyObjectCount, static_cast<GLuint>(objectCount));
     glUniform1d(locations.nbodyGravitationalConstant, kGravitationalConstant);
     glUniform1d(locations.nbodyEpsilon, epsilon);
+    glUniform1d(locations.nbodyDt, timeStep);
 
     glDispatchCompute(groupCountX, 1, 1);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
@@ -802,7 +804,7 @@ void RunGpuStateTransition(GLuint nbodyShaderProgram, GLuint integrateShaderProg
     glMemoryBarrier(GL_CLIENT_MAPPED_BUFFER_BARRIER_BIT);
     // Run the N-body compute shader to calculate accelerations based on current positions and
     // masses.
-    RunNBodyCompute(nbodyShaderProgram, locations, objectCount, epsilon);
+    RunNBodyCompute(nbodyShaderProgram, locations, objectCount, epsilon, timeStep);
 
     if (!paused && trajectory != nullptr)
     {
@@ -1318,7 +1320,7 @@ std::vector<Object> LoadObjectsFromInputFile(const std::string &objectFilePath)
         throw std::runtime_error("Object input file contains no object rows: " + objectFilePath);
     }
 
-    std::cout << "Loaded " << loadedObjects.size()
-              << " objects from input file: " << objectFilePath << std::endl;
+    std::cout << "Loaded " << loadedObjects.size() << " objects from input file: " << objectFilePath
+              << std::endl;
     return loadedObjects;
 }
