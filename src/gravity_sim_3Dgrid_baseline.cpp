@@ -368,7 +368,7 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
     std::cout << "Earth radius: " << objs[1].radius << std::endl;
     std::cout << "Moon radius: " << objs[0].radius << std::endl;
 
-    const auto numSteps = accuracy ? static_cast<std::size_t>(10.0 / dt) : 0;
+    const auto numSteps = static_cast<std::size_t>(benchmarkDuration / dt);
 
     std::size_t simulationStep = 0;
 
@@ -378,12 +378,12 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
     {
         glfwSwapInterval(0);
         performance->Begin(true);
-        performance->BeginBenchmark(0, 960);
+        performance->BeginBenchmark(0, numSteps);
     }
-    int numofFrames = 0;
+    std::size_t numofFrames = 0;
     while (!glfwWindowShouldClose(window) && running == true)
     {
-        if (numofFrames <= 960)
+        if (numofFrames <= numSteps)
         {
             std::cout << "Frame: " << numofFrames << ", Delta Time: " << deltaTime << " s"
                       << std::endl;

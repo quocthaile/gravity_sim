@@ -37,19 +37,20 @@ endfunction()
 # target build, including shader-only edits that do not cause a C++ relink.
 function(stage_gravity_files target directory)
     set(files)
+    string(REPLACE "/" "_" stage_directory "${directory}")
     foreach(filename IN LISTS ARGN)
         list(APPEND files "${CMAKE_CURRENT_SOURCE_DIR}/${directory}/${filename}")
     endforeach()
     set(destination "${gravity_bin}/${target}/${directory}")
     set_source_files_properties(${files} PROPERTIES HEADER_FILE_ONLY TRUE)
     target_sources(${target} PRIVATE ${files})
-    add_custom_target(${target}_${directory}
+    add_custom_target(${target}_${stage_directory}
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${destination}"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${files} "${destination}"
         DEPENDS ${files}
         VERBATIM
     )
-    add_dependencies(${target} ${target}_${directory})
+    add_dependencies(${target} ${target}_${stage_directory})
 endfunction()
 
 set(gravity_gpu_sources
@@ -72,6 +73,25 @@ stage_gravity_files(gravity_sim_3Dgrid shaders
     objects.vert objects.frag
 )
 stage_gravity_files(gravity_sim_3Dgrid input default_objects.csv)
+
+# Direct N-body GPU simulation.
+add_gravity_executable(gravity_sim_3Dgrid_gpu
+    optimized_gpu/src/gravity_sim_3Dgrid_gpu.cpp
+    optimized_gpu/src/gravity_sim_3Dgrid_gpu_function.cpp
+    src/gpu_memory_manager.cpp
+)
+
+stage_gravity_files(gravity_sim_3Dgrid_gpu optimized_gpu/shaders_gpu
+    grid_gpu.vert
+    grid_gpu.frag
+    grid_gpu.comp
+    objects_gpu.vert
+    objects_gpu.frag
+    nbody_gpu.comp
+    integrate_gpu.comp
+)
+
+stage_gravity_files(gravity_sim_3Dgrid_gpu input default_objects.csv)
 
 # Direct CPU reference uses a separate main() and the same initial conditions.
 add_gravity_executable(gravity_sim_3Dgrid_baseline

@@ -39,11 +39,11 @@ void main()
         dvec3 toObject = objPos - dvec3(basePosition);
         double distance_m = length(toObject) * 1000.0;
 
-        distance_m = max(distance_m, objRs * 1.0001);
+        distance_m = max(distance_m, objRs * 1.0001lf);
 
         if (objRs > 0.0)
         {
-            totalDisplacement -= (2.0e11 * objRs) / distance_m;
+            totalDisplacement -= (2.0e11lf * objRs) / distance_m;
         }
     }
 

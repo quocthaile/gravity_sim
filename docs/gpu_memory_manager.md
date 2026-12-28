@@ -2,6 +2,17 @@
 
 The grid path requires an OpenGL 4.4 core context. `StartGLU` requests OpenGL 4.4, validates `GLEW_VERSION_4_4`, and prints the actual driver version before immutable buffer storage is used.
 
+For the direct N-body variant in `optimized_gpu`, object state, physical properties,
+derived properties, and acceleration use FP64 `dvec4` records. The two state buffers
+use 64 bytes each per object; physical, derived, and acceleration use 32 bytes each.
+Control, render color, and collision records remain 16, 16, and 4 bytes respectively,
+for 260 bytes per object across the eight buffers. Grid vertices and render colors
+remain FP32. N-body softening is an FP64 uniform; integration retains the existing
+`1/96` velocity and `1/94` position steps. The FP32 per-object layouts and byte
+counts below describe the earlier layout, not this variant.
+Run this variant with `optimized_gpu` as its working directory so it loads its own
+`shaders` directory; its `numerical_error` output directory must also exist.
+
 ## Resource model
 
 `BufferRole` is the semantic identity and the sole C++ source for binding numbers through `BindingFor`. `GpuMemoryManager` owns `GpuBuffer` instances and performs lookup, lifecycle, and application-visible accounting. A `GpuBuffer` owns its OpenGL buffer handle, immutable storage, capacity, logical count, and, where configured, its CPU mapping.

@@ -51,6 +51,9 @@ $RECYCLE.BIN/
 ##### Visual Studio
 .vs/
 
+# Test
+/tests/
+
 # CMake
 cmake-build-*/
 

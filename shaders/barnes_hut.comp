@@ -205,7 +205,8 @@ void main()
 
                 double Gforce = u_gravitationalConstant * targetMass * sourceMass / denominator;
                 double acc1 = Gforce / targetMass;
-                totalAcceleration += direction * acc1;
+                dvec3 acc = direction * acc1;
+                totalAcceleration += acc;
                 velocity += acc * u_dt;
             }
             continue;

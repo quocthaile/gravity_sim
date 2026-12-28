@@ -111,15 +111,11 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
     // std::cout << "Starting main loop..." << std::endl;
     // auto startLoopTime = std::chrono::high_resolution_clock::now();
 
-    // constexpr double measurementDuration = 10.0;
-    // const auto numSteps = static_cast<std::size_t>(measurementDuration / dt);
     // std::size_t simulationStep = 0;
     // TrajectoryCsv trajectory("optimized_accuracy");
-    // // Main loop: runs until the window is closed or the simulation is stopped.
-    int numofFrames = 0;
-    // constexpr float barnesHutTheta = 0.5f;
+    std::size_t numofFrames = 0;
 
-    const auto numSteps = accuracy ? static_cast<std::size_t>(10.0 / dt) : 0;
+    const auto numSteps = static_cast<std::size_t>(benchmarkDuration / dt);
 
     std::size_t simulationStep = 0;
 
@@ -132,12 +128,12 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
     {
         glfwSwapInterval(0);
         performance->Begin(collectGpuTimestamps);
-        performance->BeginBenchmark(0, 960);
+        performance->BeginBenchmark(0, numSteps);
     }
 
     while (!glfwWindowShouldClose(window) && running == true)
     {
-        if (numofFrames <= 960)
+        if (numofFrames <= numSteps)
         {
             std::cout << "Frame: " << numofFrames << ", Delta Time: " << deltaTime << " s"
                       << std::endl;

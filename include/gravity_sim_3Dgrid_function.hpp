@@ -20,8 +20,9 @@
 extern const double kGravitationalConstant;
 extern const double kSpeedOfLight; 
 
-// numerical error
+
 extern double dt;
+
 class Object;
 class TrajectoryCsv;
 class FramePerformance;
@@ -42,7 +43,7 @@ struct ShaderPrograms
     GLuint massAggregationCompute = 0;
     GLuint barnesHutCompute = 0;
     GLuint collisionCompute = 0;
-    // GLuint nbodyCompute = 0;
+    GLuint nbodyCompute = 0;
     GLuint integrateCompute = 0;
 };
 
@@ -71,9 +72,9 @@ struct ComputeUniformLocations
 
     GLint collisionObjectCount = -1;
 
-    // GLint nbodyObjectCount = -1;
-    // GLint nbodyGravitationalConstant = -1;
-    // GLint nbodyEpsilon = -1;
+    GLint nbodyObjectCount = -1;
+    GLint nbodyGravitationalConstant = -1;
+    GLint nbodyEpsilon = -1;
 
     GLint integrateObjectCount = -1;
     GLint integratePaused = -1;
@@ -143,14 +144,16 @@ void RunBarnesHutCompute(GLuint computeShaderProgram, const ComputeUniformLocati
                          size_t objectCount, double epsilon, double theta, double timeStep);
 void RunCollisionCompute(GLuint computeShaderProgram, const ComputeUniformLocations &locations,
                          size_t objectCount);
-// void RunNBodyCompute(GLuint computeShaderProgram, const ComputeUniformLocations &locations,
-//                      size_t objectCount, float epsilon);
+void RunNBodyCompute(GLuint computeShaderProgram, const ComputeUniformLocations &locations,
+                     size_t objectCount, double epsilon);
 void RunIntegration(GLuint computeShaderProgram, const ComputeUniformLocations &locations,
                     size_t objectCount, bool paused, double timeStep, double epsilon);
 void RunObjectStateSync(GLFWwindow *window, size_t &objectCount);
-// void RunGpuStateTransition(GLuint nbodyShaderProgram, GLuint integrateShaderProgram,
-//                            const ComputeUniformLocations &locations, size_t objectCount,
-//                            float epsilon, bool paused, double timeStep);
+void RunGpuStateTransition(GLuint nbodyShaderProgram, GLuint integrateShaderProgram,
+                           const ComputeUniformLocations &locations, size_t objectCount,
+                           double epsilon, bool paused, double timeStep,
+                           TrajectoryCsv *trajectory = nullptr, std::size_t simulationStep = 0,
+                           FramePerformance *timer = nullptr);
 void RunBarnesHutStateTransition(GLuint barnesHutShaderProgram, GLuint collisionShaderProgram,
                                 GLuint integrateShaderProgram,
                                 const ComputeUniformLocations &locations, size_t objectCount,

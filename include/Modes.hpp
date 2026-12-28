@@ -2,6 +2,8 @@
 
 #include <GLFW/glfw3.h>
 
+inline constexpr double benchmarkDuration = 60.0;
+
 using ModeFunction = int (*)(GLFWwindow*);
 
 // Hiển thị menu và điều hướng đến chế độ được chọn.
