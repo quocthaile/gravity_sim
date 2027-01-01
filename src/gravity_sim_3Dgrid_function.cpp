@@ -499,7 +499,6 @@ BhDim3 SelectBhGrid(GLuint n)
     if (best.Count() <= n)
         return best;
 
-
     for (GLuint y = 2u; y < side; ++y)
     {
         const GLuint upper = std::min(4u * y, bhGridLimit);
@@ -551,6 +550,11 @@ void InitializeBhVariants()
     };
     if (limit < 1 || !supported(kBhDfsLocal))
         throw std::runtime_error("Insufficient 3D compute resources for Barnes-Hut");
+    const auto source = LoadShaderSource("shaders/barnes_hut.comp");
+    const auto end = source.find('\n');
+
+    if (source.compare(0, 8, "#version") != 0 || end == std::string::npos)
+        throw std::runtime_error("Missing #version in barnes_hut.comp");
     DestroyBhVariants();
     bhGridLimit = static_cast<GLuint>(limit);
     try
