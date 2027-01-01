@@ -29,9 +29,7 @@ constexpr GLuint kBoundsMaxGroups = 64u;
 constexpr bool kEnableTreeReuse = true;
 constexpr double kRootMargin = 0.001;
 constexpr bool kPrintTreeStats = false;
-constexpr bool kEnableBhTeam = true;
-constexpr GLuint kBhTeamMin = 8u;
-constexpr GLuint kBhDesiredGroups = 32u;
+constexpr GLuint kBhTeamMin = 33u;
 void InitializeBhVariants();
 constexpr std::size_t kBoundsWords = 16u + 24u * kBoundsMaxGroups;
 constexpr GLintptr kMassBase = kBoundsWords * sizeof(std::uint32_t);
@@ -465,7 +463,6 @@ GLuint CompileComputeSource(const std::string &computeSource)
 struct BhVariant
 {
     GLuint localX;
-    GLuint dfs = 0;
     GLuint team = 0;
 };
 
@@ -486,9 +483,7 @@ void DestroyBhVariants()
     {
         if (v.team != 0u)
             glDeleteProgram(v.team);
-        if (v.dfs != 0u)
-            glDeleteProgram(v.dfs);
-        v.team = v.dfs = 0u;
+        v.team = 0u;
     }
     bhGroupLimit = 0u;
 }
@@ -516,19 +511,13 @@ void InitializeBhVariants()
         {
             if (v.localX > static_cast<GLuint>(limit))
                 break;
-            auto compile = [&](bool team)
-            {
-                std::string code = source;
-                code.insert(end + 1, "#define LOCAL_X " + std::to_string(v.localX) +
-                            (team ? "\n#define BH_TEAM 1\n" : "\n#define BH_TEAM 0\n"));
-                return CompileComputeSource(code);
-            };
-            // The default program already implements DFS with 32 lanes.
-            if (v.localX != 32u)
-                v.dfs = compile(false);
-            // Conservative shared-memory budget including alignment.
-            if (kEnableBhTeam && sharedBytes >= static_cast<GLint>(64u * v.localX + 256u))
-                v.team = compile(true);
+            const GLint budget = static_cast<GLint>(64u * v.localX + 256u);
+            if (sharedBytes < budget)
+                break;
+            std::string code = source;
+            code.insert(end + 1, "#define LOCAL_X " + std::to_string(v.localX) +
+                        "\n#define BH_TEAM 1\n");
+            v.team = CompileComputeSource(code);
         }
     }
     catch (...)
@@ -543,26 +532,21 @@ BhLaunch SelectBhLaunch(GLuint defaultProgram, GLuint n)
     if (n == 0u || bhGroupLimit == 0u || defaultProgram == 0u)
         throw std::logic_error("Invalid Barnes-Hut dispatch");
 
-    if (kEnableBhTeam && n >= kBhTeamMin && n <= bhGroupLimit)
-    {
-        for (const auto &v : bhVariants)
-            if (v.team != 0u && n <= v.localX)
-                return {v.team, v.localX, n, true};
-    }
+    if (n < kBhTeamMin)
+        return {defaultProgram, 32u, 1u, false};
 
-    BhLaunch launch{defaultProgram, 32u, 0u, false};
+    const BhVariant *chosen = nullptr;
     for (const auto &v : bhVariants)
     {
-        if (v.dfs != 0u && n / v.localX >= kBhDesiredGroups)
-        {
-            launch.program = v.dfs;
-            launch.localX = v.localX;
-        }
+        if (v.team == 0u)
+            continue;
+        chosen = &v;
+        if (n <= v.localX)
+            break;
     }
-    const GLuint needed = 1u + (n - 1u) / launch.localX;
-    const GLuint safeLimit = std::numeric_limits<GLuint>::max() / launch.localX;
-    launch.groups = std::min({needed, bhGroupLimit, safeLimit});
-    return launch;
+    if (chosen == nullptr)
+        throw std::runtime_error("No supported Barnes-Hut Team variant");
+    return {chosen->team, chosen->localX, std::min(n, bhGroupLimit), true};
 }
 
 struct BoundsVariant

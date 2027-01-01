@@ -211,99 +211,176 @@ void StoreTarget(uint target, dvec3 total, dvec3 velocity, uint error)
 
 #if BH_TEAM
 
-shared uint frontier[2][LOCAL_X];
+const uint BATCH = 2u * uint(LOCAL_X);
+shared uint frontier[2][BATCH];
 shared uint queued[2];
-shared uint teamError;
-shared uvec2 task[LOCAL_X];
+shared uvec2 task[BATCH];
 shared dvec4 terms[LOCAL_X];
+shared uint teamError;
+shared uint activeCount;
+shared uint resumeSlot;
 
-void Visit(uint id, uint depth, uint dst, dvec3 p)
+void Expand(OctreeNode node, uint dst, uint lo, uint hi)
+{
+    uint cursor = node.range.x;
+    uint end = cursor + node.range.y;
+    uint first = 0u;
+    uint count = 0u;
+    for (uint j = 0u; j < node.links.y; ++j)
+    {
+        uint child = node.links.x + j;
+        uvec4 r = nodes[child].range;
+        if (r.x != cursor || r.y == 0u || r.y > end - cursor ||
+            r.z != node.range.z + 1u)
+        {
+            atomicMax(teamError, kStatusInvalidTree);
+            return;
+        }
+        cursor += r.y;
+        uint start = activeCount - cursor;
+        if (start < hi && start + r.y > lo)
+        {
+            if (count == 0u)
+                first = child;
+            ++count;
+        }
+    }
+    if (cursor != end || count == 0u)
+    {
+        atomicMax(teamError, kStatusInvalidTree);
+        return;
+    }
+    uint base = atomicAdd(queued[dst], count);
+    if (base > BATCH || count > BATCH - base)
+    {
+        atomicMax(teamError, kStatusTraversalStackOverflow);
+        return;
+    }
+    for (uint j = 0u; j < count; ++j)
+        frontier[dst][base + j] = first + j;
+}
+
+void Visit(uint id, uint depth, uint dst, dvec3 p, uint lo, uint hi)
 {
     OctreeNode node;
     uint kind = Classify(id, depth, p, node);
-    if (kind == INVALID)
+    if (kind == INVALID || (id == 0u &&
+        (node.range.x != 0u || node.range.y != activeCount)))
     {
         atomicMax(teamError, kStatusInvalidTree);
         return;
     }
     if (kind == OPEN)
     {
-        uint n = node.links.y;
-        uint base = atomicAdd(queued[dst], n);
-        if (base + n > gl_WorkGroupSize.x)
-        {
-            atomicMax(teamError, kStatusTraversalStackOverflow);
-            return;
-        }
-        for (uint i = 0u; i < n; ++i)
-            frontier[dst][base + i] = node.links.x + i;
+        Expand(node, dst, lo, hi);
         return;
     }
 
-    uint slot = metadata.counts.x - node.range.x - node.range.y;
+    uint start = activeCount - node.range.x - node.range.y;
+    uint end = start + node.range.y;
     if (kind == AGGREGATE)
-        task[slot] = uvec2(AGGREGATE, id);
-    else
-        for (uint i = 0u; i < node.range.y; ++i)
-            task[slot + i] = uvec2(LEAF, objectIndices[node.range.x + i]);
+    {
+        if (start >= lo && start < hi)
+            task[start - lo] = uvec2(AGGREGATE, id);
+        if (end > hi)
+            atomicMax(resumeSlot, end);
+        return;
+    }
+    for (uint s = max(start, lo); s < min(end, hi); ++s)
+        task[s - lo] = uvec2(LEAF, objectIndices[node.range.x + (s - start)]);
+}
+
+void TraverseTeam(uint target)
+{
+    uint lane = gl_LocalInvocationID.x;
+    uint width = gl_WorkGroupSize.x;
+    dvec3 total = dvec3(0.0);
+    dvec3 velocity = objects[target].velocity.xyz;
+    if (lane == 0u)
+    {
+        treeStatus = atomicAdd(metadata.configuration.w, 0u);
+        teamError = 0u;
+        activeCount = 0u;
+        if (controls[target].initializing == 0u && treeStatus != kStatusEmpty)
+        {
+            if (TreeReady())
+                activeCount = metadata.counts.x;
+            else
+                teamError = kStatusInvalidTree;
+        }
+    }
+    barrier();
+
+    uint lo = 0u;
+    while (lo < activeCount)
+    {
+        uint hi = lo + min(BATCH, activeCount - lo);
+        for (uint i = lane; i < hi - lo; i += width)
+            task[i] = uvec2(0u);
+        if (lane == 0u)
+        {
+            resumeSlot = hi;
+            queued[0] = 1u;
+            frontier[0][0] = 0u;
+        }
+        barrier();
+
+        uint src = 0u;
+        for (uint depth = 0u; depth <= MAX_DEPTH; ++depth)
+        {
+            uint count = queued[src];
+            if (count == 0u || teamError != 0u)
+                break;
+            uint dst = src ^ 1u;
+            if (lane == 0u)
+                queued[dst] = 0u;
+            barrier();
+            for (uint i = lane; i < count; i += width)
+                Visit(frontier[src][i], depth, dst, objects[target].position.xyz, lo, hi);
+            barrier();
+            src = dst;
+        }
+        barrier();
+
+        for (uint offset = 0u; offset < hi - lo; offset += width)
+        {
+            uint size = min(width, hi - lo - offset);
+            if (lane < size)
+            {
+                uvec2 job = task[offset + lane];
+                dvec4 term = dvec4(0.0);
+                if (job.x != 0u && !Evaluate(target, job.x, job.y, term))
+                    atomicMax(teamError, kStatusInvalidTree);
+                terms[lane] = term;
+            }
+            barrier();
+            if (lane == 0u && teamError == 0u)
+                for (uint i = 0u; i < size; ++i)
+                    Accumulate(terms[i], total, velocity);
+            barrier();
+        }
+        lo = resumeSlot;
+        barrier();
+        if (teamError != 0u)
+            break;
+    }
+    if (lane == 0u)
+        StoreTarget(target, total, velocity, teamError);
+    barrier();
 }
 
 void main()
 {
-    uint lane = gl_LocalInvocationID.x;
     uint target = gl_WorkGroupID.x;
-    task[lane] = uvec2(0u);
-    if (lane == 0u)
+    while (target < u_objectCount)
     {
-        treeStatus = atomicAdd(metadata.configuration.w, 0u);
-        queued[0] = 0u;
-        teamError = 0u;
-        if (target < u_objectCount && controls[target].initializing == 0u &&
-            treeStatus != kStatusEmpty)
-        {
-            if (!TreeReady() || metadata.counts.x > gl_WorkGroupSize.x)
-                teamError = kStatusInvalidTree;
-            else
-            {
-                queued[0] = 1u;
-                frontier[0][0] = 0u;
-            }
-        }
-    }
-    barrier();
-    uint src = 0u;
-    for (uint depth = 0u; depth <= MAX_DEPTH; ++depth)
-    {
-        uint count = queued[src];
-        if (count == 0u || teamError != 0u)
+        TraverseTeam(target);
+        if (gl_NumWorkGroups.x >= u_objectCount - target)
             break;
-        uint dst = src ^ 1u;
-        if (lane == 0u)
-            queued[dst] = 0u;
-        barrier();
-        if (lane < count)
-            Visit(frontier[src][lane], depth, dst, objects[target].position.xyz);
-        barrier();
-        src = dst;
-    }
-
-    barrier();
-    dvec4 term = dvec4(0.0);
-    uvec2 job = task[lane];
-    if (job.x != 0u && !Evaluate(target, job.x, job.y, term))
-        atomicMax(teamError, kStatusInvalidTree);
-    terms[lane] = term;
-    barrier();
-    if (lane == 0u && target < u_objectCount)
-    {
-        dvec3 total = dvec3(0.0);
-        dvec3 velocity = objects[target].velocity.xyz;
-        if (teamError == 0u)
-            for (uint i = 0u; i < min(metadata.counts.x, gl_WorkGroupSize.x); ++i)
-                Accumulate(terms[i], total, velocity);
-        StoreTarget(target, total, velocity, teamError);
+        target += gl_NumWorkGroups.x;
     }
 }
+
 #else
 void Traverse(uint target)
 {
