@@ -1,12 +1,20 @@
 #version 440 core
 
-#ifndef LOCAL_X
-#define LOCAL_X 32
+#ifndef BH_X
+#define BH_X 4
+#define BH_Y 2
+#define BH_Z 4
 #endif
 #ifndef BH_TEAM
 #define BH_TEAM 0
 #endif
-layout(local_size_x = LOCAL_X) in;
+layout(local_size_x = BH_X, local_size_y = BH_Y, local_size_z = BH_Z) in;
+const uint THREADS = gl_WorkGroupSize.x * gl_WorkGroupSize.y * gl_WorkGroupSize.z;
+
+uint BhIndexXZ(uvec3 id, uvec3 dims)
+{
+    return id.x + dims.x * (id.z + dims.z * id.y);
+}
 
 struct ObjectState
 {
@@ -211,11 +219,11 @@ void StoreTarget(uint target, dvec3 total, dvec3 velocity, uint error)
 
 #if BH_TEAM
 
-const uint BATCH = 2u * uint(LOCAL_X);
+const uint BATCH = 2u * THREADS;
 shared uint frontier[2][BATCH];
 shared uint queued[2];
 shared uvec2 task[BATCH];
-shared dvec4 terms[LOCAL_X];
+shared dvec4 terms[THREADS];
 shared uint teamError;
 shared uint activeCount;
 shared uint resumeSlot;
@@ -292,8 +300,8 @@ void Visit(uint id, uint depth, uint dst, dvec3 p, uint lo, uint hi)
 
 void TraverseTeam(uint target)
 {
-    uint lane = gl_LocalInvocationID.x;
-    uint width = gl_WorkGroupSize.x;
+    uint lane = BhIndexXZ(gl_LocalInvocationID, gl_WorkGroupSize);
+    uint width = THREADS;
     dvec3 total = dvec3(0.0);
     dvec3 velocity = objects[target].velocity.xyz;
     if (lane == 0u)
@@ -371,13 +379,16 @@ void TraverseTeam(uint target)
 
 void main()
 {
-    uint target = gl_WorkGroupID.x;
+    uvec3 g = gl_WorkGroupID;
+    uvec3 grid = gl_NumWorkGroups;
+    uint target = BhIndexXZ(g, grid);
+    uint stride = grid.x * grid.y * grid.z;
     while (target < u_objectCount)
     {
         TraverseTeam(target);
-        if (gl_NumWorkGroups.x >= u_objectCount - target)
+        if (stride >= u_objectCount - target)
             break;
-        target += gl_NumWorkGroups.x;
+        target += stride;
     }
 }
 
@@ -447,17 +458,11 @@ void Traverse(uint target)
 
 void main()
 {
-    if (gl_LocalInvocationID.x == 0u)
+    uint target = BhIndexXZ(gl_LocalInvocationID, gl_WorkGroupSize);
+    if (target == 0u)
         treeStatus = atomicAdd(metadata.configuration.w, 0u);
     barrier();
-    uint stride = gl_NumWorkGroups.x * gl_WorkGroupSize.x;
-    uint target = gl_GlobalInvocationID.x;
-    while (target < u_objectCount)
-    {
+    if (target < u_objectCount)
         Traverse(target);
-        if (stride >= u_objectCount - target)
-            break;
-        target += stride;
-    }
 }
 #endif

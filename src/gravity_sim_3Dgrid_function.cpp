@@ -460,22 +460,66 @@ GLuint CompileComputeSource(const std::string &computeSource)
     return computeShaderProgram;
 }
 
+struct BhDim3
+{
+    GLuint x, y, z;
+    constexpr GLuint Count() const { return x * y * z; }
+};
+
 struct BhVariant
 {
-    GLuint localX;
+    BhDim3 local;
     GLuint team = 0;
 };
 
 struct BhLaunch
 {
     GLuint program;
-    GLuint localX;
-    GLuint groups;
+    BhDim3 local;
+    BhDim3 grid;
     bool team;
 };
 
-BhVariant bhVariants[] = {{32u}, {64u}, {128u}, {256u}};
-GLuint bhGroupLimit = 0;
+constexpr BhDim3 kBhDfsLocal{4u, 2u, 4u};
+static_assert(kBhTeamMin == kBhDfsLocal.Count() + 1u);
+BhVariant bhVariants[] = {{kBhDfsLocal}, {{4u, 4u, 4u}}, {{8u, 2u, 8u}}, {{8u, 4u, 8u}}};
+GLuint bhGridLimit = 0;
+
+BhDim3 SelectBhGrid(GLuint n)
+{
+    // The octree already requires space for 1 + 16*N nodes.
+    // Thus the initial cube and every smaller candidate fit in uint.
+    if (n > (std::numeric_limits<GLuint>::max() - 1u) / kOctreeMaxDepth)
+        throw std::length_error("Barnes-Hut object count exceeds octree capacity");
+
+    GLuint side = 1u;
+    while (side < bhGridLimit && side * side * side < n)
+        ++side;
+    BhDim3 best{side, side, side};
+    if (best.Count() <= n)
+        return best;
+
+
+    for (GLuint y = 2u; y < side; ++y)
+    {
+        const GLuint upper = std::min(4u * y, bhGridLimit);
+        for (GLuint z = y; z <= upper; ++z)
+        {
+            if (std::uint64_t{y} * z * z > best.Count())
+                break;
+            const GLuint x = std::max(z, 1u + (n - 1u) / (y * z));
+            if (x > upper || x > 2u * z)
+                continue;
+            const auto groups = std::uint64_t{x} * y * z;
+            const GLuint gap = x - z;
+            const GLuint bestGap = best.x - best.z;
+            if (groups < best.Count() ||
+                (groups == best.Count() && (gap < bestGap || (gap == bestGap && y < best.y))))
+                best = {x, y, z};
+        }
+    }
+    return best;
+}
 
 void DestroyBhVariants()
 {
@@ -485,38 +529,42 @@ void DestroyBhVariants()
             glDeleteProgram(v.team);
         v.team = 0u;
     }
-    bhGroupLimit = 0u;
+    bhGridLimit = 0u;
 }
 
 void InitializeBhVariants()
 {
-    GLint maxThreads = 0, maxX = 0, maxGroups = 0, sharedBytes = 0;
+    GLint maxThreads = 0, sharedBytes = 0;
+    GLint sizes[3] = {}, groups[3] = {};
     glGetIntegerv(GL_MAX_COMPUTE_WORK_GROUP_INVOCATIONS, &maxThreads);
-    glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_SIZE, 0, &maxX);
-    glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_COUNT, 0, &maxGroups);
     glGetIntegerv(GL_MAX_COMPUTE_SHARED_MEMORY_SIZE, &sharedBytes);
-    const GLint limit = std::min(maxThreads, maxX);
-    if (limit < 32 || maxGroups < 1)
-        throw std::runtime_error("Insufficient compute resources for Barnes-Hut");
-
-    const auto source = LoadShaderSource("shaders/barnes_hut.comp");
-    const auto end = source.find('\n');
-    if (source.compare(0, 8, "#version") != 0 || end == std::string::npos)
-        throw std::runtime_error("Missing #version in barnes_hut.comp");
+    for (GLuint axis = 0u; axis < 3u; ++axis)
+    {
+        glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_SIZE, axis, &sizes[axis]);
+        glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_COUNT, axis, &groups[axis]);
+    }
+    const GLint limit = std::min({groups[0], groups[1], groups[2]});
+    auto supported = [&](BhDim3 d)
+    {
+        return static_cast<GLint>(d.x) <= sizes[0] && static_cast<GLint>(d.y) <= sizes[1] &&
+               static_cast<GLint>(d.z) <= sizes[2] && static_cast<GLint>(d.Count()) <= maxThreads;
+    };
+    if (limit < 1 || !supported(kBhDfsLocal))
+        throw std::runtime_error("Insufficient 3D compute resources for Barnes-Hut");
     DestroyBhVariants();
-    bhGroupLimit = static_cast<GLuint>(maxGroups);
+    bhGridLimit = static_cast<GLuint>(limit);
     try
     {
         for (auto &v : bhVariants)
         {
-            if (v.localX > static_cast<GLuint>(limit))
-                break;
-            const GLint budget = static_cast<GLint>(64u * v.localX + 256u);
-            if (sharedBytes < budget)
-                break;
+            const BhDim3 d = v.local;
+            const GLint budget = static_cast<GLint>(64u * d.Count() + 256u);
+            if (!supported(d) || sharedBytes < budget)
+                continue;
             std::string code = source;
-            code.insert(end + 1, "#define LOCAL_X " + std::to_string(v.localX) +
-                        "\n#define BH_TEAM 1\n");
+            code.insert(end + 1, "#define BH_X " + std::to_string(d.x) + "\n#define BH_Y " +
+                                     std::to_string(d.y) + "\n#define BH_Z " + std::to_string(d.z) +
+                                     "\n#define BH_TEAM 1\n");
             v.team = CompileComputeSource(code);
         }
     }
@@ -529,11 +577,11 @@ void InitializeBhVariants()
 
 BhLaunch SelectBhLaunch(GLuint defaultProgram, GLuint n)
 {
-    if (n == 0u || bhGroupLimit == 0u || defaultProgram == 0u)
+    if (n == 0u || bhGridLimit == 0u || defaultProgram == 0u)
         throw std::logic_error("Invalid Barnes-Hut dispatch");
 
     if (n < kBhTeamMin)
-        return {defaultProgram, 32u, 1u, false};
+        return {defaultProgram, kBhDfsLocal, {1u, 1u, 1u}, false};
 
     const BhVariant *chosen = nullptr;
     for (const auto &v : bhVariants)
@@ -541,12 +589,12 @@ BhLaunch SelectBhLaunch(GLuint defaultProgram, GLuint n)
         if (v.team == 0u)
             continue;
         chosen = &v;
-        if (n <= v.localX)
+        if (n <= v.local.Count())
             break;
     }
     if (chosen == nullptr)
         throw std::runtime_error("No supported Barnes-Hut Team variant");
-    return {chosen->team, chosen->localX, std::min(n, bhGroupLimit), true};
+    return {chosen->team, chosen->local, SelectBhGrid(n), true};
 }
 
 struct BoundsVariant
@@ -600,7 +648,7 @@ void InitializeBoundsVariants()
     const auto buildEnd = buildSource.find('\n');
     if (buildSource.compare(0, 8, "#version") != 0 || buildEnd == std::string::npos)
         throw std::runtime_error("Missing #version in build_octree.comp");
-    
+
     const auto massSource = LoadShaderSource("shaders/mass_aggregation.comp");
     const auto massEnd = massSource.find('\n');
     if (massSource.compare(0, 8, "#version") != 0 || massEnd == std::string::npos)
@@ -1167,8 +1215,8 @@ void ComputePipeline(const std::vector<glm::vec4> &gridVertices)
                              GpuStorageMode::GpuResident, CpuAccess::None, MappingMode::None,
                              sizeof(std::uint32_t), kScratchWords});
     const std::uint32_t initialScratch[kScratchWords] = {};
-    gpuMemoryManager.Upload(BufferRole::TemporaryStorage, initialScratch,
-                            sizeof(initialScratch), kScratchWords);
+    gpuMemoryManager.Upload(BufferRole::TemporaryStorage, initialScratch, sizeof(initialScratch),
+                            kScratchWords);
     ResetOctreeMetadata();
     ValidateOctreeBindings();
     InitializeBoundsVariants();
@@ -1873,16 +1921,17 @@ void RunBarnesHutCompute(GLuint computeShaderProgram, const ComputeUniformLocati
 
     const auto launch = SelectBhLaunch(computeShaderProgram, static_cast<GLuint>(objectCount));
     if constexpr (kPrintTreeStats)
-        std::cout << "BH mode=" << (launch.team ? "team" : "dfs")
-                  << " N=" << objectCount << " localX=" << launch.localX
-                  << " groupsX=" << launch.groups << '\n';
+        std::cout << "BH mode=" << (launch.team ? "team" : "dfs") << " N=" << objectCount
+                  << " local=" << launch.local.x << 'x' << launch.local.y << 'x' << launch.local.z
+                  << " grid=" << launch.grid.x << 'x' << launch.grid.y << 'x' << launch.grid.z
+                  << " groups=" << launch.grid.Count() << '\n';
     glUseProgram(launch.program);
     glUniform1ui(locations.barnesHutObjectCount, static_cast<GLuint>(objectCount));
     glUniform1d(locations.barnesHutGravitationalConstant, kGravitationalConstant);
     glUniform1d(locations.barnesHutEpsilon, epsilon);
     glUniform1d(locations.barnesHutTheta, theta);
     glUniform1d(locations.barnesHutDt, timeStep);
-    glDispatchCompute(launch.groups, 1, 1);
+    glDispatchCompute(launch.grid.x, launch.grid.y, launch.grid.z);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
 #if defined(_DEBUG) || !defined(NDEBUG)
