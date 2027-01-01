@@ -27,10 +27,16 @@ namespace
 {
 constexpr GLuint kBoundsMaxGroups = 64u;
 constexpr bool kEnableTreeReuse = true;
-constexpr double kRootMargin = 0.001; // Fraction of the longest extent per side.
+constexpr double kRootMargin = 0.001; 
 constexpr bool kPrintTreeStats = false;
-// 16 header words, then two dvec4 and eight uint per workgroup.
 constexpr std::size_t kBoundsWords = 16u + 24u * kBoundsMaxGroups;
+constexpr GLuint kBuildFinish = kOctreeMaxDepth + 2u;
+constexpr GLuint kBuildFused = kOctreeMaxDepth + 3u;
+constexpr GLintptr kLevelBase = 64;
+constexpr GLintptr kLevelStride = 16;
+static_assert(kOctreeMaxDepth == 16u && kOctreeLeafCapacity == 1u);
+static_assert(kBoundsWords * sizeof(std::uint32_t) >=
+              kLevelBase + (kOctreeMaxDepth + 1u) * kLevelStride);
 
 std::size_t RootIndexCapacity(std::size_t capacity)
 {
@@ -450,6 +456,7 @@ struct BoundsVariant
 {
     GLuint program = 0;
     GLuint localX = 0;
+    GLuint buildProgram = 0;
 };
 
 BoundsVariant boundsVariants[] = {{0, 64}, {0, 128}, {0, 256}};
@@ -461,6 +468,9 @@ void DestroyBoundsVariants()
         if (v.program != 0)
             glDeleteProgram(v.program);
         v.program = 0;
+        if (v.buildProgram != 0)
+            glDeleteProgram(v.buildProgram);
+        v.buildProgram = 0;
     }
     boundsGroupLimit = 0;
 }
@@ -484,6 +494,10 @@ void InitializeBoundsVariants()
     if (source.compare(0, 8, "#version") != 0 || end == std::string::npos)
         throw std::runtime_error("Missing #version in bounding_box.comp");
 
+    const auto buildSource = LoadShaderSource("shaders/build_octree.comp");
+    const auto buildEnd = buildSource.find('\n');
+    if (buildSource.compare(0, 8, "#version") != 0 || buildEnd == std::string::npos)
+        throw std::runtime_error("Missing #version in build_octree.comp");
     DestroyBoundsVariants();
     boundsGroupLimit = std::min(kBoundsMaxGroups, static_cast<GLuint>(maxGroups));
     try
@@ -495,6 +509,10 @@ void InitializeBoundsVariants()
             std::string variant = source;
             variant.insert(end + 1, "#define LOCAL_X " + std::to_string(v.localX) + "\n");
             v.program = CompileComputeSource(variant);
+            std::string buildVariant = buildSource;
+            buildVariant.insert(buildEnd + 1, "#define LOCAL_X " +
+                                              std::to_string(v.localX) + "\n");
+            v.buildProgram = CompileComputeSource(buildVariant);
         }
     }
     catch (...)
@@ -541,6 +559,51 @@ void DispatchBounds(GLuint defaultProgram, const ComputeUniformLocations &locati
     runPass(2u, 1u);     // Exclusive offsets for at most 64 groups.
     runPass(3u, groups); // Compact into B and publish per-group histograms.
     runPass(5u, groups); // Read B and scatter into A in octant order.
+}
+
+void DispatchTree(GLuint defaultProgram, const ComputeUniformLocations &locations,
+                  GLuint objectCount, GLuint capacity, GLuint scratch)
+{
+    if (boundsGroupLimit == 0u || defaultProgram == 0u || scratch == 0u)
+        throw std::logic_error("Tree build resources are not initialized");
+
+    GLuint program = defaultProgram;
+    GLuint localX = 32u;
+    for (const auto &v : boundsVariants)
+    {
+        if (objectCount <= localX || v.buildProgram == 0u)
+            break;
+        localX = v.localX;
+        program = v.buildProgram;
+    }
+
+    glUseProgram(program);
+    glUniform1ui(locations.octreeBuildObjectCount, objectCount);
+    glUniform1ui(locations.octreeBuildObjectCapacity, capacity);
+    glUniform1ui(3, boundsGroupLimit);
+
+    if (objectCount <= localX)
+    {
+        glUniform1ui(2, kBuildFused);
+        glDispatchCompute(1, 1, 1);
+        glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+        return;
+    }
+    glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, scratch);
+    glUniform1ui(2, 0u);
+    glDispatchCompute(1, 1, 1);
+    constexpr GLbitfield publish = GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT;
+    glMemoryBarrier(publish);
+    for (GLuint depth = 0u; depth <= kOctreeMaxDepth; ++depth)
+    {
+        glUniform1ui(2, depth + 1u);
+        glDispatchComputeIndirect(kLevelBase + kLevelStride * depth);
+        glMemoryBarrier(publish);
+    }
+    glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, 0);
+    glUniform1ui(2, kBuildFinish);
+    glDispatchCompute(1, 1, 1);
+    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 }
 } // namespace
 
@@ -1570,13 +1633,11 @@ void RunOctreeConstruction(GLuint boundingBoxShaderProgram, GLuint octreeBuildSh
 
     glMemoryBarrier(GL_CLIENT_MAPPED_BUFFER_BARRIER_BIT);
     DispatchBounds(boundingBoxShaderProgram, locations, static_cast<GLuint>(objectCount),
-                   static_cast<GLuint>(objectCapacity));
+        static_cast<GLuint>(objectCapacity));
 
-    glUseProgram(octreeBuildShaderProgram);
-    glUniform1ui(locations.octreeBuildObjectCount, static_cast<GLuint>(objectCount));
-    glUniform1ui(locations.octreeBuildObjectCapacity, static_cast<GLuint>(objectCapacity));
-    glDispatchCompute(1, 1, 1);
-    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+    DispatchTree(octreeBuildShaderProgram, locations, static_cast<GLuint>(objectCount),
+        static_cast<GLuint>(objectCapacity),
+        gpuMemoryManager.Get(BufferRole::TemporaryStorage).Handle());
     if constexpr (kPrintTreeStats)
     {
         // Diagnostic readback only. Disable for all timed runs.

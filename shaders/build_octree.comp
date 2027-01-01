@@ -1,6 +1,20 @@
 #version 440 core
 
-layout(local_size_x = 1) in;
+#ifndef LOCAL_X
+#define LOCAL_X 32
+#endif
+layout(local_size_x = LOCAL_X) in;
+const uint MAX_DEPTH = 16u;
+const uint FINISH = MAX_DEPTH + 2u;
+const uint FUSED = MAX_DEPTH + 3u;
+
+struct Level
+{
+    uint groupsX;
+    uint groupsY;
+    uint groupsZ;
+    uint count;
+};
 
 struct ObjectState
 {
@@ -28,15 +42,15 @@ layout(std430, binding = 0) readonly buffer CurrentStateBuffer
 {
     ObjectState objects[];
 };
-layout(std430, binding = 7) buffer OctreeNodesBuffer
+layout(std430, binding = 7) coherent buffer OctreeNodesBuffer
 {
     OctreeNode nodes[];
 };
-layout(std430, binding = 8) buffer ObjectIndexListBuffer
+layout(std430, binding = 8) coherent buffer ObjectIndexListBuffer
 {
     uint objectIndices[];
 };
-layout(std430, binding = 9) buffer TemporaryStorage
+layout(std430, binding = 9) coherent buffer TemporaryStorage
 {
     uint rebuildReasonMask;
     uint lastN;
@@ -44,9 +58,10 @@ layout(std430, binding = 9) buffer TemporaryStorage
     uint reuses;
     uint lastCheckReasonMask;
     uint activeTotal;
-    uint reserved0;
-    uint reserved1;
+    uint failure;
+    uint leafCount;
     uint rootBins[8];
+    Level levels[MAX_DEPTH + 1u]; // offset 64, stride 16 bytes
 };
 layout(std430, binding = 10) buffer OctreeMetadataBuffer
 {
@@ -57,8 +72,10 @@ layout(std430, binding = 11) buffer ObjectLeafIndexBuffer
     uint objectLeafIndices[];
 };
 
-uniform uint u_objectCount;
-uniform uint u_objectCapacity;
+layout(location = 0) uniform uint u_objectCount;
+layout(location = 1) uniform uint u_objectCapacity;
+layout(location = 2) uniform uint u_pass;
+layout(location = 3) uniform uint u_groupLimit;
 
 uint GetOctant(dvec3 position, dvec3 nodeMin, double nodeSide)
 {
@@ -87,8 +104,13 @@ void SetBuildFailure(uint status)
     metadata.configuration.w = status;
 }
 
-void main()
+void BeginBuild()
 {
+    // Never dispatch stale work, even on reuse, invalid input or an empty tree.
+    for (uint d = 0u; d <= MAX_DEPTH; ++d)
+        levels[d] = Level(0u, 1u, 1u, 0u);
+    failure = 0u;
+    leafCount = 0u;
     lastCheckReasonMask = rebuildReasonMask;
 
     if (rebuildReasonMask == 0u)
@@ -136,7 +158,9 @@ void main()
         return;
     }
 
-    if (activeTotal != activeCount || activeCount > u_objectCount)
+    if (metadata.configuration.x != MAX_DEPTH || metadata.configuration.y != 1u ||
+        nodeCapacity != uint(nodes.length()) || activeTotal != activeCount ||
+        activeCount > u_objectCount)
     {
         SetBuildFailure(6u);
         return;
@@ -159,160 +183,201 @@ void main()
     metadata.counts.z = 0u;
     metadata.counts.w = 0u;
 
-    uint nodeIndex = 0u;
-    while (nodeIndex < metadata.counts.y)
+    levels[0] = Level(1u, 1u, 1u, 1u);
+}
+
+uint FirstNode(uint depth)
+{
+    uint first = 0u;
+    for (uint d = 0u; d < depth; ++d)
+        first += levels[d].count;
+    return first;
+}
+
+void ProcessNode(uint id, uint depth, uint nextFirst)
+{
+    OctreeNode node = nodes[id];
+    uint start = node.range.x;
+    uint count = node.range.y;
+    uint total = metadata.counts.x;
+    if (node.range.z != depth || count == 0u || start > total || count > total - start)
     {
-        OctreeNode node = nodes[nodeIndex];
-        uint objectStart = node.range.x;
-        uint objectCount = node.range.y;
-        uint depth = node.range.z;
-        if (objectCount == 0u || objectStart > activeCount ||
-            objectCount > activeCount - objectStart || depth > metadata.configuration.x)
-        {
-            SetBuildFailure(6u);
-            return;
-        }
-
-        if (objectCount <= metadata.configuration.y || depth >= metadata.configuration.x)
-        {
-            nodes[nodeIndex].links.w = 3u;
-            for (uint offset = 0u; offset < objectCount; ++offset)
-            {
-                uint objectIndex = objectIndices[objectStart + offset];
-                if (objectIndex >= u_objectCount)
-                {
-                    SetBuildFailure(6u);
-                    return;
-                }
-                objectLeafIndices[objectIndex] = nodeIndex;
-            }
-            ++metadata.counts.z;
-            ++nodeIndex;
-            continue;
-        }
-
-        uint octantCounts[8];
-        for (uint octant = 0u; octant < 8u; ++octant)
-        {
-            octantCounts[octant] = nodeIndex == 0u ? rootBins[octant] : 0u;
-        }
-        double nodeSide = node.boundsMinDiameter.w;
-        dvec3 nodeMin = node.boundsMinDiameter.xyz;
-        if (nodeIndex != 0u)
-        {
-            for (uint offset = 0u; offset < objectCount; ++offset)
-            {
-                uint objectIndex = objectIndices[objectStart + offset];
-                uint octant = GetOctant(objects[objectIndex].position.xyz, nodeMin, nodeSide);
-                ++octantCounts[octant];
-            }
-        }
-
-        uint childCount = 0u;
-        uint childMask = 0u;
-        for (uint octant = 0u; octant < 8u; ++octant)
-        {
-            if (octantCounts[octant] != 0u)
-            {
-                ++childCount;
-                childMask |= 1u << octant;
-            }
-        }
-        if (childCount == 0u)
-        {
-            SetBuildFailure(6u);
-            return;
-        }
-        if (metadata.counts.y > nodeCapacity || childCount > nodeCapacity - metadata.counts.y)
-        {
-            SetBuildFailure(4u);
-            return;
-        }
-
-        if (nodeIndex == 0u)
-        {
-            // A is already partitioned. Validate the eight ranges before publishing them.
-            uint remaining = objectCount;
-            for (uint octant = 0u; octant < 8u; ++octant)
-            {
-                if (octantCounts[octant] > remaining)
-                {
-                    SetBuildFailure(6u);
-                    return;
-                }
-                remaining -= octantCounts[octant];
-            }
-            if (remaining != 0u)
-            {
-                SetBuildFailure(6u);
-                return;
-            }
-        }
-        else
-        {
-            uint childCursor = objectStart;
-            for (uint octant = 0u; octant < 8u; ++octant)
-            {
-                for (uint scanIndex = childCursor; scanIndex < objectStart + objectCount; ++scanIndex)
-                {
-                    uint objectIndex = objectIndices[scanIndex];
-                    uint objectOctant = GetOctant(objects[objectIndex].position.xyz, nodeMin, nodeSide);
-                    if (objectOctant == octant)
-                    {
-                        uint displacedObject = objectIndices[childCursor];
-                        objectIndices[childCursor] = objectIndex;
-                        objectIndices[scanIndex] = displacedObject;
-                        ++childCursor;
-                    }
-                }
-            }
-            if (childCursor != objectStart + objectCount)
-            {
-                SetBuildFailure(6u);
-                return;
-            }
-        }
-
-        uint firstChildIndex = metadata.counts.y;
-        uint childRank = 0u;
-        uint rangeCursor = objectStart;
-        double childSide = nodeSide * 0.5;
-        for (uint octant = 0u; octant < 8u; ++octant)
-        {
-            uint childObjectCount = octantCounts[octant];
-            if (childObjectCount == 0u)
-            {
-                continue;
-            }
-
-            uint childIndex = firstChildIndex + childRank;
-            dvec3 childMin = nodeMin;
-            if ((octant & 1u) != 0u)
-            {
-                childMin.x += childSide;
-            }
-            if ((octant & 2u) != 0u)
-            {
-                childMin.y += childSide;
-            }
-            if ((octant & 4u) != 0u)
-            {
-                childMin.z += childSide;
-            }
-
-            nodes[childIndex].links = uvec4(0u, 0u, 0u, 1u);
-            nodes[childIndex].range = uvec4(rangeCursor, childObjectCount, depth + 1u, 0u);
-            nodes[childIndex].boundsMinDiameter = dvec4(childMin, childSide);
-            nodes[childIndex].boundsMax = dvec4(childMin + dvec3(childSide), 0.0);
-            rangeCursor += childObjectCount;
-            ++childRank;
-        }
-
-        nodes[nodeIndex].links = uvec4(firstChildIndex, childCount, childMask, 1u);
-        nodes[nodeIndex].range = uvec4(0u, 0u, depth, 0u);
-        metadata.counts.y += childCount;
-        ++nodeIndex;
+        atomicMax(failure, 9u);
+        return;
     }
 
+    // Phase 4 already partitioned the root in A. Depth 1 also reads A.
+    uint src = (depth > 0u && (depth & 1u) == 0u) ? u_objectCapacity : 0u;
+    uint dst = u_objectCapacity - src;
+    if (count <= metadata.configuration.y || depth == MAX_DEPTH)
+    {
+        // Final consumers always read A. No descendant touches a finished range.
+        for (uint i = 0u; i < count; ++i)
+        {
+            uint obj = objectIndices[src + start + i];
+            if (obj >= u_objectCount)
+            {
+                atomicMax(failure, 9u);
+                return;
+            }
+            if (src != 0u)
+                objectIndices[start + i] = obj;
+            objectLeafIndices[obj] = id;
+        }
+        nodes[id].links.w = 3u;
+        atomicAdd(leafCount, 1u);
+        return;
+    }
+
+    dvec3 low = node.boundsMinDiameter.xyz;
+    double side = node.boundsMinDiameter.w;
+    uint bins[8];
+    uint cursor[8];
+    for (uint oct = 0u; oct < 8u; ++oct)
+        bins[oct] = (depth == 0u) ? rootBins[oct] : 0u;
+    if (depth != 0u)
+    {
+        for (uint i = 0u; i < count; ++i)
+        {
+            uint obj = objectIndices[src + start + i];
+            if (obj >= u_objectCount)
+            {
+                atomicMax(failure, 9u);
+                return;
+            }
+            uint oct = GetOctant(objects[obj].position.xyz, low, side);
+            ++bins[oct];
+        }
+    }
+
+    uint mask = 0u;
+    uint sum = 0u;
+    for (uint oct = 0u; oct < 8u; ++oct)
+    {
+        if (bins[oct] > count - sum)
+        {
+            atomicMax(failure, 9u);
+            return;
+        }
+        cursor[oct] = start + sum;
+        sum += bins[oct];
+        if (bins[oct] != 0u)
+            mask |= 1u << oct;
+    }
+    if (sum != count || mask == 0u)
+    {
+        atomicMax(failure, 9u);
+        return;
+    }
+
+    uint children = uint(bitCount(mask));
+    uint next = depth + 1u;
+    uint offset = atomicAdd(levels[next].count, children);
+    uint capacity = metadata.configuration.z;
+    if (nextFirst > capacity || offset > capacity - nextFirst ||
+        children > capacity - nextFirst - offset)
+    {
+        atomicMax(failure, 4u);
+        return;
+    }
+    uint end = offset + children;
+    uint groups = 1u + (end - 1u) / gl_WorkGroupSize.x;
+    atomicMax(levels[next].groupsX, min(groups, u_groupLimit));
+
+    uint first = nextFirst + offset;
+    uint rank = 0u;
+    double halfSide = side * 0.5;
+    for (uint oct = 0u; oct < 8u; ++oct)
+    {
+        if (bins[oct] == 0u)
+            continue;
+        uint child = first + rank++;
+        dvec3 childMin = low;
+        if ((oct & 1u) != 0u) childMin.x += halfSide;
+        if ((oct & 2u) != 0u) childMin.y += halfSide;
+        if ((oct & 4u) != 0u) childMin.z += halfSide;
+        nodes[child].links = uvec4(0u, 0u, 0u, 1u);
+        nodes[child].range = uvec4(cursor[oct], bins[oct], next, 0u);
+        nodes[child].boundsMinDiameter = dvec4(childMin, halfSide);
+        nodes[child].boundsMax = dvec4(childMin + dvec3(halfSide), 0.0);
+    }
+
+    if (depth != 0u)
+    {
+        for (uint i = 0u; i < count; ++i)
+        {
+            uint obj = objectIndices[src + start + i];
+            uint oct = GetOctant(objects[obj].position.xyz, low, side);
+            objectIndices[dst + cursor[oct]++] = obj;
+        }
+    }
+    nodes[id].links = uvec4(first, children, mask, 1u);
+    nodes[id].range = uvec4(0u, 0u, depth, 0u);
+}
+
+void ProcessLevel(uint depth)
+{
+    uint first = FirstNode(depth);
+    uint count = levels[depth].count;
+    uint capacity = metadata.configuration.z;
+    if (first > capacity || count > capacity - first)
+    {
+        atomicMax(failure, 4u);
+        return;
+    }
+    uint stride = gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+    for (uint i = gl_GlobalInvocationID.x; i < count; i += stride)
+        ProcessNode(first + i, depth, first + count);
+}
+
+void FinishBuild()
+{
+    if (levels[0].count == 0u)
+        return;
+    if (failure != 0u || leafCount == 0u)
+    {
+        SetBuildFailure(failure == 0u ? 9u : failure);
+        return;
+    }
+    metadata.counts.y = FirstNode(MAX_DEPTH + 1u);
+    metadata.counts.z = leafCount;
     metadata.configuration.w = 3u;
+}
+
+void main()
+{
+    if (u_pass == FUSED)
+    {
+        if (gl_LocalInvocationID.x == 0u)
+            BeginBuild();
+        memoryBarrierBuffer();
+        barrier();
+        for (uint d = 0u; d <= MAX_DEPTH; ++d)
+        {
+            // This count is immutable for the whole current level.
+            if (levels[d].count == 0u)
+                break;
+            ProcessLevel(d);
+            memoryBarrierBuffer();
+            barrier();
+        }
+        if (gl_LocalInvocationID.x == 0u)
+            FinishBuild();
+        return;
+    }
+
+    if (u_pass == 0u)
+    {
+        if (gl_GlobalInvocationID.x == 0u)
+            BeginBuild();
+    }
+    else if (u_pass == FINISH)
+    {
+        if (gl_GlobalInvocationID.x == 0u)
+            FinishBuild();
+    }
+    else if (u_pass <= MAX_DEPTH + 1u)
+    {
+        ProcessLevel(u_pass - 1u);
+    }
 }
