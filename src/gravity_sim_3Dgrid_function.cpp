@@ -27,7 +27,7 @@ namespace
 {
 constexpr GLuint kBoundsMaxGroups = 64u;
 constexpr bool kEnableTreeReuse = true;
-constexpr double kRootMargin = 0.001; 
+constexpr double kRootMargin = 0.001;
 constexpr bool kPrintTreeStats = false;
 constexpr std::size_t kBoundsWords = 16u + 24u * kBoundsMaxGroups;
 constexpr GLuint kBuildFinish = kOctreeMaxDepth + 2u;
@@ -35,8 +35,9 @@ constexpr GLuint kBuildFused = kOctreeMaxDepth + 3u;
 constexpr GLintptr kLevelBase = 64;
 constexpr GLintptr kLevelStride = 16;
 static_assert(kOctreeMaxDepth == 16u && kOctreeLeafCapacity == 1u);
+constexpr GLintptr kWideBase = kLevelBase + (kOctreeMaxDepth + 1u) * kLevelStride;
 static_assert(kBoundsWords * sizeof(std::uint32_t) >=
-              kLevelBase + (kOctreeMaxDepth + 1u) * kLevelStride);
+              kWideBase + (kOctreeMaxDepth + 1u) * sizeof(std::uint32_t));
 
 std::size_t RootIndexCapacity(std::size_t capacity)
 {
@@ -483,11 +484,11 @@ void InitializeBoundsVariants()
     glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_COUNT, 0, &maxGroups);
     glGetIntegerv(GL_MAX_COMPUTE_SHARED_MEMORY_SIZE, &sharedBytes);
 
-    constexpr GLint fixedBytes = 256;
-    constexpr GLint perLaneBytes = 73;
-    const GLint limit = std::min({maxThreads, maxX, (sharedBytes - fixedBytes) / perLaneBytes});
+    const GLint boundsLimit = (sharedBytes - 256) / 73;
+    const GLint treeLimit = (sharedBytes - 512) / 5;
+    const GLint limit = std::min({maxThreads, maxX, boundsLimit, treeLimit});
     if (limit < 32 || maxGroups < 1)
-        throw std::runtime_error("Insufficient compute resources for bounding box");
+        throw std::runtime_error("Insufficient compute resources for octree shaders");
 
     const auto source = LoadShaderSource("shaders/bounding_box.comp");
     const auto end = source.find('\n');
@@ -510,8 +511,7 @@ void InitializeBoundsVariants()
             variant.insert(end + 1, "#define LOCAL_X " + std::to_string(v.localX) + "\n");
             v.program = CompileComputeSource(variant);
             std::string buildVariant = buildSource;
-            buildVariant.insert(buildEnd + 1, "#define LOCAL_X " +
-                                              std::to_string(v.localX) + "\n");
+            buildVariant.insert(buildEnd + 1, "#define LOCAL_X " + std::to_string(v.localX) + "\n");
             v.buildProgram = CompileComputeSource(buildVariant);
         }
     }
@@ -581,6 +581,10 @@ void DispatchTree(GLuint defaultProgram, const ComputeUniformLocations &location
     glUniform1ui(locations.octreeBuildObjectCount, objectCount);
     glUniform1ui(locations.octreeBuildObjectCapacity, capacity);
     glUniform1ui(3, boundsGroupLimit);
+    const GLuint wideThreshold = std::max(8u, localX / 8u);
+    glUniform1ui(4, wideThreshold);
+    if constexpr (kPrintTreeStats)
+        std::cout << "Tree localX=" << localX << " wideThreshold=" << wideThreshold << '\n';
 
     if (objectCount <= localX)
     {
@@ -1633,11 +1637,11 @@ void RunOctreeConstruction(GLuint boundingBoxShaderProgram, GLuint octreeBuildSh
 
     glMemoryBarrier(GL_CLIENT_MAPPED_BUFFER_BARRIER_BIT);
     DispatchBounds(boundingBoxShaderProgram, locations, static_cast<GLuint>(objectCount),
-        static_cast<GLuint>(objectCapacity));
+                   static_cast<GLuint>(objectCapacity));
 
     DispatchTree(octreeBuildShaderProgram, locations, static_cast<GLuint>(objectCount),
-        static_cast<GLuint>(objectCapacity),
-        gpuMemoryManager.Get(BufferRole::TemporaryStorage).Handle());
+                 static_cast<GLuint>(objectCapacity),
+                 gpuMemoryManager.Get(BufferRole::TemporaryStorage).Handle());
     if constexpr (kPrintTreeStats)
     {
         // Diagnostic readback only. Disable for all timed runs.
@@ -1646,6 +1650,13 @@ void RunOctreeConstruction(GLuint boundingBoxShaderProgram, GLuint octreeBuildSh
         const auto &scratch = gpuMemoryManager.Get(BufferRole::TemporaryStorage);
         glBindBuffer(GL_COPY_READ_BUFFER, scratch.Handle());
         glGetBufferSubData(GL_COPY_READ_BUFFER, 0, sizeof(stats), stats);
+        std::uint32_t table[kOctreeMaxDepth + 1u][4] = {};
+        std::uint32_t wide[kOctreeMaxDepth + 1u] = {};
+        glGetBufferSubData(GL_COPY_READ_BUFFER, kLevelBase, sizeof(table), table);
+        glGetBufferSubData(GL_COPY_READ_BUFFER, kWideBase, sizeof(wide), wide);
+        for (GLuint d = 0; d <= kOctreeMaxDepth && table[d][3] != 0u; ++d)
+            std::cout << "depth=" << d << " nodes=" << table[d][3] << " wide=" << wide[d]
+                      << " groupsX=" << table[d][0] << '\n';
         glBindBuffer(GL_COPY_READ_BUFFER, 0);
         std::cout << "Tree rebuild attempts=" << stats[2] << " reuse=" << stats[3]
                   << " reason=" << stats[4] << " compacted=" << stats[5] << '\n';

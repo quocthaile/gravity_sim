@@ -62,6 +62,7 @@ layout(std430, binding = 9) coherent buffer TemporaryStorage
     uint leafCount;
     uint rootBins[8];
     Level levels[MAX_DEPTH + 1u]; // offset 64, stride 16 bytes
+    uint wideCount[MAX_DEPTH + 1u];
 };
 layout(std430, binding = 10) buffer OctreeMetadataBuffer
 {
@@ -76,6 +77,15 @@ layout(location = 0) uniform uint u_objectCount;
 layout(location = 1) uniform uint u_objectCapacity;
 layout(location = 2) uniform uint u_pass;
 layout(location = 3) uniform uint u_groupLimit;
+layout(location = 4) uniform uint u_wideThreshold;
+const uint WORDS = uint(LOCAL_X) / 32u;
+shared uint queueSize;
+shared uint queued[LOCAL_X];
+shared uint histogram[8];
+shared uint nextSlot[8];
+shared uint laneMask[8 * (LOCAL_X / 32)];
+shared uint bad;
+shared OctreeNode wideNode;
 
 uint GetOctant(dvec3 position, dvec3 nodeMin, double nodeSide)
 {
@@ -108,7 +118,10 @@ void BeginBuild()
 {
     // Never dispatch stale work, even on reuse, invalid input or an empty tree.
     for (uint d = 0u; d <= MAX_DEPTH; ++d)
+    {
         levels[d] = Level(0u, 1u, 1u, 0u);
+        wideCount[d] = 0u;
+    }
     failure = 0u;
     leafCount = 0u;
     lastCheckReasonMask = rebuildReasonMask;
@@ -194,6 +207,78 @@ uint FirstNode(uint depth)
     return first;
 }
 
+bool EmitChildren(uint id, OctreeNode node, uint depth, uint nextFirst,
+                  in uint bins[8], out uint cursor[8])
+{
+    uint start = node.range.x;
+    uint count = node.range.y;
+    double side = node.boundsMinDiameter.w;
+    dvec3 low = node.boundsMinDiameter.xyz;
+    uint mask = 0u;
+    uint wideChildren = 0u;
+    uint sum = 0u;
+    for (uint oct = 0u; oct < 8u; ++oct)
+    {
+        if (bins[oct] > count - sum)
+        {
+            atomicMax(failure, 9u);
+            return false;
+        }
+        cursor[oct] = start + sum;
+        sum += bins[oct];
+        if (bins[oct] >= u_wideThreshold)
+            ++wideChildren;
+        if (bins[oct] != 0u)
+            mask |= 1u << oct;
+    }
+    if (sum != count || mask == 0u)
+    {
+        atomicMax(failure, 9u);
+        return false;
+    }
+
+    uint children = uint(bitCount(mask));
+    uint next = depth + 1u;
+    uint offset = atomicAdd(levels[next].count, children);
+    uint capacity = metadata.configuration.z;
+    if (nextFirst > capacity || offset > capacity - nextFirst ||
+        children > capacity - nextFirst - offset)
+    {
+        atomicMax(failure, 4u);
+        return false;
+    }
+    uint end = offset + children;
+    uint groups = 1u + (end - 1u) / gl_WorkGroupSize.x;
+    if (wideChildren != 0u)
+    {
+        uint wideEnd = atomicAdd(wideCount[next], wideChildren) + wideChildren;
+        if (u_pass != FUSED)
+            groups = max(groups, wideEnd);
+    }
+    atomicMax(levels[next].groupsX, min(groups, u_groupLimit));
+
+    uint first = nextFirst + offset;
+    uint rank = 0u;
+    double halfSide = side * 0.5;
+    for (uint oct = 0u; oct < 8u; ++oct)
+    {
+        if (bins[oct] == 0u)
+            continue;
+        uint child = first + rank++;
+        dvec3 childMin = low;
+        if ((oct & 1u) != 0u) childMin.x += halfSide;
+        if ((oct & 2u) != 0u) childMin.y += halfSide;
+        if ((oct & 4u) != 0u) childMin.z += halfSide;
+        nodes[child].links = uvec4(0u, 0u, 0u, 1u);
+        nodes[child].range = uvec4(cursor[oct], bins[oct], next, 0u);
+        nodes[child].boundsMinDiameter = dvec4(childMin, halfSide);
+        nodes[child].boundsMax = dvec4(childMin + dvec3(halfSide), 0.0);
+    }
+    nodes[id].links = uvec4(first, children, mask, 1u);
+    nodes[id].range = uvec4(0u, 0u, depth, 0u);
+    return true;
+}
+
 void ProcessNode(uint id, uint depth, uint nextFirst)
 {
     OctreeNode node = nodes[id];
@@ -250,57 +335,8 @@ void ProcessNode(uint id, uint depth, uint nextFirst)
         }
     }
 
-    uint mask = 0u;
-    uint sum = 0u;
-    for (uint oct = 0u; oct < 8u; ++oct)
-    {
-        if (bins[oct] > count - sum)
-        {
-            atomicMax(failure, 9u);
-            return;
-        }
-        cursor[oct] = start + sum;
-        sum += bins[oct];
-        if (bins[oct] != 0u)
-            mask |= 1u << oct;
-    }
-    if (sum != count || mask == 0u)
-    {
-        atomicMax(failure, 9u);
+    if (!EmitChildren(id, node, depth, nextFirst, bins, cursor))
         return;
-    }
-
-    uint children = uint(bitCount(mask));
-    uint next = depth + 1u;
-    uint offset = atomicAdd(levels[next].count, children);
-    uint capacity = metadata.configuration.z;
-    if (nextFirst > capacity || offset > capacity - nextFirst ||
-        children > capacity - nextFirst - offset)
-    {
-        atomicMax(failure, 4u);
-        return;
-    }
-    uint end = offset + children;
-    uint groups = 1u + (end - 1u) / gl_WorkGroupSize.x;
-    atomicMax(levels[next].groupsX, min(groups, u_groupLimit));
-
-    uint first = nextFirst + offset;
-    uint rank = 0u;
-    double halfSide = side * 0.5;
-    for (uint oct = 0u; oct < 8u; ++oct)
-    {
-        if (bins[oct] == 0u)
-            continue;
-        uint child = first + rank++;
-        dvec3 childMin = low;
-        if ((oct & 1u) != 0u) childMin.x += halfSide;
-        if ((oct & 2u) != 0u) childMin.y += halfSide;
-        if ((oct & 4u) != 0u) childMin.z += halfSide;
-        nodes[child].links = uvec4(0u, 0u, 0u, 1u);
-        nodes[child].range = uvec4(cursor[oct], bins[oct], next, 0u);
-        nodes[child].boundsMinDiameter = dvec4(childMin, halfSide);
-        nodes[child].boundsMax = dvec4(childMin + dvec3(halfSide), 0.0);
-    }
 
     if (depth != 0u)
     {
@@ -311,8 +347,127 @@ void ProcessNode(uint id, uint depth, uint nextFirst)
             objectIndices[dst + cursor[oct]++] = obj;
         }
     }
-    nodes[id].links = uvec4(first, children, mask, 1u);
-    nodes[id].range = uvec4(0u, 0u, depth, 0u);
+}
+
+void ScatterWide(uint start, uint count, uint src, uint dst, dvec3 low, double side)
+{
+    uint lane = gl_LocalInvocationID.x;
+    uint word = lane / 32u;
+    uint bit = 1u << (lane % 32u);
+    for (uint base = 0u; base < count; base += gl_WorkGroupSize.x)
+    {
+        if (lane < 8u * WORDS)
+            laneMask[lane] = 0u;
+        barrier();
+
+        uint i = base + lane;
+        uint obj = 0u;
+        uint oct = 0u;
+        if (i < count)
+        {
+            obj = objectIndices[src + start + i];
+            oct = GetOctant(objects[obj].position.xyz, low, side);
+            atomicOr(laneMask[oct * WORDS + word], bit);
+        }
+        barrier();
+
+        if (i < count)
+        {
+            uint row = oct * WORDS;
+            uint rank = uint(bitCount(laneMask[row + word] & (bit - 1u)));
+            for (uint w = 0u; w < word; ++w)
+                rank += uint(bitCount(laneMask[row + w]));
+            objectIndices[dst + nextSlot[oct] + rank] = obj;
+        }
+        barrier();
+
+        if (lane < 8u && count - base > gl_WorkGroupSize.x)
+        {
+            uint used = 0u;
+            for (uint w = 0u; w < WORDS; ++w)
+                used += uint(bitCount(laneMask[lane * WORDS + w]));
+            nextSlot[lane] += used;
+        }
+        barrier();
+    }
+}
+
+void ProcessWide(uint id, uint depth, uint nextFirst)
+{
+    uint lane = gl_LocalInvocationID.x;
+    if (lane == 0u)
+    {
+        wideNode = nodes[id];
+        bad = 0u;
+    }
+    if (lane < 8u)
+        histogram[lane] = 0u;
+    barrier();
+
+    uint start = wideNode.range.x;
+    uint count = wideNode.range.y;
+    uint total = metadata.counts.x;
+    uint src = ((depth & 1u) == 0u) ? u_objectCapacity : 0u;
+    uint dst = u_objectCapacity - src;
+    dvec3 low = wideNode.boundsMinDiameter.xyz;
+    double side = wideNode.boundsMinDiameter.w;
+    bool leaf = depth == MAX_DEPTH || count <= metadata.configuration.y;
+    if (wideNode.range.z != depth || count == 0u || start > total || count > total - start)
+    {
+        if (lane == 0u)
+            atomicMax(failure, 9u);
+        return;
+    }
+
+    for (uint i = lane; i < count; i += gl_WorkGroupSize.x)
+    {
+        uint obj = objectIndices[src + start + i];
+        if (obj >= u_objectCount)
+        {
+            atomicOr(bad, 1u);
+            continue;
+        }
+        if (leaf)
+        {
+            if (src != 0u)
+                objectIndices[start + i] = obj;
+            objectLeafIndices[obj] = id;
+        }
+        else
+        {
+            uint oct = GetOctant(objects[obj].position.xyz, low, side);
+            atomicAdd(histogram[oct], 1u);
+        }
+    }
+    barrier();
+
+    if (lane == 0u)
+    {
+        if (bad != 0u)
+            atomicMax(failure, 9u);
+        else if (leaf)
+        {
+            nodes[id].links.w = 3u;
+            atomicAdd(leafCount, 1u);
+        }
+        else
+        {
+            uint bins[8];
+            uint cursor[8];
+            for (uint oct = 0u; oct < 8u; ++oct)
+                bins[oct] = histogram[oct];
+            if (EmitChildren(id, wideNode, depth, nextFirst, bins, cursor))
+            {
+                for (uint oct = 0u; oct < 8u; ++oct)
+                    nextSlot[oct] = cursor[oct];
+            }
+            else
+                bad = 1u;
+        }
+    }
+    barrier();
+    if (!leaf && bad == 0u)
+        ScatterWide(start, count, src, dst, low, side);
 }
 
 void ProcessLevel(uint depth)
@@ -326,8 +481,39 @@ void ProcessLevel(uint depth)
         return;
     }
     uint stride = gl_NumWorkGroups.x * gl_WorkGroupSize.x;
-    for (uint i = gl_GlobalInvocationID.x; i < count; i += stride)
-        ProcessNode(first + i, depth, first + count);
+    if (depth == 0u || wideCount[depth] == 0u)
+    {
+        for (uint i = gl_GlobalInvocationID.x; i < count; i += stride)
+            ProcessNode(first + i, depth, first + count);
+        return;
+    }
+
+    uint lane = gl_LocalInvocationID.x;
+    for (uint base = gl_WorkGroupID.x; base < count; base += stride)
+    {
+        if (lane == 0u)
+            queueSize = 0u;
+        barrier();
+        uint i = base + lane * gl_NumWorkGroups.x;
+        if (i < count)
+        {
+            uint id = first + i;
+            if (nodes[id].range.y >= u_wideThreshold)
+            {
+                uint slot = atomicAdd(queueSize, 1u);
+                queued[slot] = id;
+            }
+            else
+                ProcessNode(id, depth, first + count);
+        }
+        barrier();
+        for (uint q = 0u; q < queueSize; ++q)
+        {
+            ProcessWide(queued[q], depth, first + count);
+            barrier();
+        }
+        barrier();
+    }
 }
 
 void FinishBuild()
@@ -354,7 +540,6 @@ void main()
         barrier();
         for (uint d = 0u; d <= MAX_DEPTH; ++d)
         {
-            // This count is immutable for the whole current level.
             if (levels[d].count == 0u)
                 break;
             ProcessLevel(d);
