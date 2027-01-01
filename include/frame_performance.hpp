@@ -299,13 +299,6 @@ class FramePerformance
 
         const double fps = static_cast<double>(framesInWindow_) / elapsed;
         std::cout << "\nFPS: " << fps << "\nFrame time: " << 1000.0 / fps << " ms\n";
-        PrintGpuAverage("Grid", GetPool(GpuStage::Grid));
-        PrintGpuAverage("N-body", GetPool(GpuStage::NBody));
-        PrintGpuAverage("Octree build", GetPool(GpuStage::OctreeBuild));
-        PrintGpuAverage("Mass aggregation", GetPool(GpuStage::MassAggregation));
-        PrintGpuAverage("Barnes-Hut traversal", GetPool(GpuStage::BarnesHutTraversal));
-        PrintGpuAverage("Collision", GetPool(GpuStage::Collision));
-        PrintGpuAverage("Integration", GetPool(GpuStage::Integration));
         std::cout << std::flush;
 
         reportStart_ = eachFrameEnd;

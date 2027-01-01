@@ -47,7 +47,7 @@ layout(std430, binding = 7) readonly buffer TreeBuffer
 {
     OctreeNode nodes[];
 };
-layout(std430, binding = 8) writeonly buffer IndexBuffer
+layout(std430, binding = 8) coherent buffer IndexBuffer
 {
     uint objectIndices[];
 };
@@ -65,15 +65,16 @@ struct PartialBounds
 {
     dvec4 lo; // xyz = min, w = number of active objects
     dvec4 hi; // xyz = max, w = invalid position flag
+    uint octants[8]; // std430 stride of PartialBounds is now 96 bytes.
 };
 
 layout(std430, binding = 9) buffer TemporaryStorage
 {
-    uint dirty;
+    uint rebuildReasonMask;
     uint lastN;
     uint rebuilds;
     uint reuses;
-    uint lastReason;
+    uint lastCheckReasonMask;
     uint activeTotal;
     uint reserved0;
     uint reserved1;
@@ -86,7 +87,7 @@ layout(location = 0) uniform uint u_objectCount;
 layout(location = 1) uniform uint u_objectCapacity;
 shared dvec4 minima[LOCAL_X];
 shared dvec4 maxima[LOCAL_X];
-// 0 = validate, 1 = partials, 2 = finish, 3 = scatter, 4 = fused single group.
+// 0 check, 1 reduce, 2 offsets, 3 compact, 4 fused, 5 root partition.
 layout(location = 2) uniform uint u_pass;
 layout(location = 3) uniform uint u_groups;
 layout(location = 4) uniform uint u_reuse;
@@ -95,6 +96,23 @@ shared uint prefix[2][LOCAL_X];
 shared uint bins[8];
 shared uint reason;
 shared dvec4 rootBox;
+shared uint buildStatus;
+shared uint nextSlot[8];
+const uint WORDS = uint(LOCAL_X) / 32u;
+shared uint laneMasks[8 * (LOCAL_X / 32)];
+
+uint RootOctant(uint index, dvec3 mid)
+{
+    dvec3 p = objects[index].position.xyz;
+    return uint(p.x >= mid.x) | (uint(p.y >= mid.y) << 1u) |
+           (uint(p.z >= mid.z) << 2u);
+}
+
+// x = read base, y = write base. A is always the public list.
+uvec2 CompactBases()
+{
+    return uvec2(0u, u_objectCapacity);
+}
 
 void SetInvalidBounds()
 {
@@ -311,11 +329,8 @@ void CompactRange(uint lane, uvec2 span, uint base, dvec4 box, bool identity)
         }
         if (keep != 0u)
         {
-            objectIndices[cursor + rank] = i;
-            dvec3 p = objects[i].position.xyz;
-            uint oct = uint(p.x >= mid.x) | (uint(p.y >= mid.y) << 1u) |
-                       (uint(p.z >= mid.z) << 2u);
-            atomicAdd(bins[oct], 1u);
+            objectIndices[CompactBases().y + cursor + rank] = i;
+            atomicAdd(bins[RootOctant(i, mid)], 1u);
         }
         cursor += total;
         barrier(); // All lanes consumed the last row before the next tile.
@@ -332,7 +347,68 @@ void CompactRange(uint lane, uvec2 span, uint base, dvec4 box, bool identity)
         if (lane == 0u)
             atomicAdd(activeTotal, cursor - base);
         if (lane < 8u)
+        {
+            partials[gl_WorkGroupID.x].octants[lane] = bins[lane];
             atomicAdd(rootBins[lane], bins[lane]);
+        }
+    }
+}
+
+void PartitionRoot(uint lane, uint g, uint begin, uint end, dvec4 box)
+{
+    // Swap read/write roles after compaction. Read B, write A.
+    uvec2 bases = CompactBases().yx;
+    if (lane < 8u)
+    {
+        uint first = 0u;
+        for (uint oct = 0u; oct < lane; ++oct)
+            first += (u_groups == 1u) ? bins[oct] : rootBins[oct];
+        for (uint prev = 0u; prev < g; ++prev)
+            first += partials[prev].octants[lane];
+        nextSlot[lane] = first;
+    }
+    barrier();
+
+    dvec3 mid = box.xyz + dvec3(0.5 * box.w);
+    uint word = lane / 32u;
+    uint bit = 1u << (lane % 32u);
+    for (uint start = begin; start < end; start += gl_WorkGroupSize.x)
+    {
+        // All lanes, including padding lanes, participate in every barrier.
+        if (lane < 8u * WORDS)
+            laneMasks[lane] = 0u;
+        barrier();
+
+        uint index = 0u;
+        uint octant = 0u;
+        bool valid = start + lane < end;
+        if (valid)
+        {
+            index = objectIndices[bases.x + start + lane];
+            octant = RootOctant(index, mid);
+            atomicOr(laneMasks[octant * WORDS + word], bit);
+        }
+        barrier();
+
+        if (valid)
+        {
+            uint row = octant * WORDS;
+            uint rank = uint(bitCount(laneMasks[row + word] & (bit - 1u)));
+            for (uint w = 0u; w < word; ++w)
+                rank += uint(bitCount(laneMasks[row + w]));
+            objectIndices[bases.y + nextSlot[octant] + rank] = index;
+        }
+        barrier();
+
+        // A group may own multiple tiles when the dispatch is capped.
+        if (lane < 8u && end - start > gl_WorkGroupSize.x)
+        {
+            uint count = 0u;
+            for (uint w = 0u; w < WORDS; ++w)
+                count += uint(bitCount(laneMasks[lane * WORDS + w]));
+            nextSlot[lane] += count;
+        }
+        barrier();
     }
 }
 
@@ -354,12 +430,12 @@ void main()
         if (u_pass == 0u)
         {
             if (lane == 0u && reason != 0u)
-                atomicOr(dirty, reason);
+                atomicOr(rebuildReasonMask, reason);
             return;
         }
         // Fused path: the entire dispatch consists of exactly one workgroup.
         if (lane == 0u)
-            dirty = reason;
+            rebuildReasonMask = reason;
         if (reason == 0u)
             return;
         ReduceRange(lane, span);
@@ -367,14 +443,22 @@ void main()
         {
             FinishBounds(minima[0], maxima[0]);
             rootBox = metadata.rootBoundsMinDiameter;
+            buildStatus = metadata.configuration.w;
+            activeTotal = 0u;
         }
         barrier();
-        CompactRange(lane, span, 0u, rootBox, uint(minima[0].w) == u_objectCount);
+        if (buildStatus != 1u)
+            return;
+        uint count = uint(minima[0].w);
+        CompactRange(lane, span, 0u, rootBox, count == u_objectCount);
+        memoryBarrierBuffer();
+        barrier();
+        PartitionRoot(lane, 0u, 0u, count, rootBox);
         return;
     }
 
     // Multi-group path. C++ separates all cross-group dependencies.
-    if (dirty == 0u)
+    if (rebuildReasonMask == 0u)
         return;
     if (u_pass == 1u)
     {
@@ -394,5 +478,13 @@ void main()
     {
         CompactRange(lane, span, uint(partials[g].lo.w), metadata.rootBoundsMinDiameter,
                      metadata.counts.x == u_objectCount);
+    }
+    else if (u_pass == 5u && metadata.configuration.w == 1u)
+    {
+        uint begin = uint(partials[g].lo.w);
+        uint end = metadata.counts.x;
+        if (g + 1u < u_groups)
+            end = uint(partials[g + 1u].lo.w);
+        PartitionRoot(lane, g, begin, end, metadata.rootBoundsMinDiameter);
     }
 }

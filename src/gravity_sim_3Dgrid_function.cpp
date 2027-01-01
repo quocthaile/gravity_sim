@@ -29,7 +29,16 @@ constexpr GLuint kBoundsMaxGroups = 64u;
 constexpr bool kEnableTreeReuse = true;
 constexpr double kRootMargin = 0.001; // Fraction of the longest extent per side.
 constexpr bool kPrintTreeStats = false;
-constexpr std::size_t kBoundsWords = 16u + 16u * kBoundsMaxGroups;
+// 16 header words, then two dvec4 and eight uint per workgroup.
+constexpr std::size_t kBoundsWords = 16u + 24u * kBoundsMaxGroups;
+
+std::size_t RootIndexCapacity(std::size_t capacity)
+{
+    if (capacity > std::numeric_limits<std::uint32_t>::max() / 2u ||
+        capacity > std::numeric_limits<std::size_t>::max() / 2u)
+        throw std::length_error("Root index ping-pong capacity overflow");
+    return 2u * capacity;
+}
 void ValidateOctreeStorageCapacity(std::size_t objectCapacity, std::size_t nodeCapacity)
 {
     GLint64 maxStorageBlockSize = 0;
@@ -57,7 +66,7 @@ void ValidateOctreeStorageCapacity(std::size_t objectCapacity, std::size_t nodeC
 
     validateBuffer("MassField", sizeof(GpuMassAggregate), nodeCapacity);
     validateBuffer("OctreeNodes", sizeof(GpuOctreeNode), nodeCapacity);
-    validateBuffer("ObjectIndexList", sizeof(GpuObjectIndex), objectCapacity);
+    validateBuffer("ObjectIndexList", sizeof(GpuObjectIndex), RootIndexCapacity(objectCapacity));
     validateBuffer("ObjectLeafIndex", sizeof(GpuObjectIndex), objectCapacity);
     validateBuffer("OctreeMetadata", sizeof(GpuOctreeMetadata), 1);
     validateBuffer("TemporaryStorage", sizeof(std::uint32_t), kBoundsWords);
@@ -464,10 +473,9 @@ void InitializeBoundsVariants()
     glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_COUNT, 0, &maxGroups);
     glGetIntegerv(GL_MAX_COMPUTE_SHARED_MEMORY_SIZE, &sharedBytes);
 
-    constexpr GLint fixedBytes = 128;
-    constexpr GLint perLaneBytes = 72;
-    const GLint limit = std::min({maxThreads, maxX,
-                                  (sharedBytes - fixedBytes) / perLaneBytes});
+    constexpr GLint fixedBytes = 256;
+    constexpr GLint perLaneBytes = 73;
+    const GLint limit = std::min({maxThreads, maxX, (sharedBytes - fixedBytes) / perLaneBytes});
     if (limit < 32 || maxGroups < 1)
         throw std::runtime_error("Insufficient compute resources for bounding box");
 
@@ -514,7 +522,6 @@ void DispatchBounds(GLuint defaultProgram, const ComputeUniformLocations &locati
     glUseProgram(selected.program);
     glUniform1ui(locations.boundingBoxObjectCount, objectCount);
     glUniform1ui(locations.boundingBoxObjectCapacity, capacity);
-    // glDispatchCompute(groups, 1, 1);
     glUniform1ui(3, groups);
     glUniform1ui(4, kEnableTreeReuse ? 1u : 0u);
     glUniform1d(5, kRootMargin);
@@ -532,7 +539,8 @@ void DispatchBounds(GLuint defaultProgram, const ComputeUniformLocations &locati
     runPass(0u, groups); // Check all previous leaves.
     runPass(1u, groups); // Reset and reduce only for a rebuild.
     runPass(2u, 1u);     // Exclusive offsets for at most 64 groups.
-    runPass(3u, groups); // Stable scatter and root histogram.
+    runPass(3u, groups); // Compact into B and publish per-group histograms.
+    runPass(5u, groups); // Read B and scatter into A in octant order.
 }
 } // namespace
 
@@ -683,7 +691,7 @@ void ManageObjectStateBufferCapacity(size_t objectCount)
     gpuMemoryManager.Resize(BufferRole::ObjectAcceleration, newCapacity);
     gpuMemoryManager.Resize(BufferRole::ObjectRender, newCapacity);
     gpuMemoryManager.Resize(BufferRole::ObjectCollision, newCapacity);
-    gpuMemoryManager.Resize(BufferRole::ObjectIndexList, newCapacity);
+    gpuMemoryManager.Resize(BufferRole::ObjectIndexList, RootIndexCapacity(newCapacity));
     gpuMemoryManager.Resize(BufferRole::ObjectLeafIndex, newCapacity);
     gpuMemoryManager.Resize(BufferRole::OctreeNodes, newNodeCapacity);
     gpuMemoryManager.Resize(BufferRole::MassField, newNodeCapacity);
@@ -942,7 +950,7 @@ void ComputePipeline(const std::vector<glm::vec4> &gridVertices)
                              sizeof(GpuOctreeNode), octreeNodeCapacity});
     gpuMemoryManager.Create({BufferRole::ObjectIndexList, GL_SHADER_STORAGE_BUFFER,
                              GpuStorageMode::GpuResident, CpuAccess::None, MappingMode::None,
-                             sizeof(GpuObjectIndex), objectStateCapacity});
+                             sizeof(GpuObjectIndex), RootIndexCapacity(objectStateCapacity)});
     gpuMemoryManager.Create({BufferRole::OctreeMetadata, GL_SHADER_STORAGE_BUFFER,
                              GpuStorageMode::GpuResident, CpuAccess::None, MappingMode::None,
                              sizeof(GpuOctreeMetadata), 1});
@@ -1551,6 +1559,9 @@ void RunOctreeConstruction(GLuint boundingBoxShaderProgram, GLuint octreeBuildSh
     {
         throw std::length_error("Octree object count exceeds its 32-bit GPU index range");
     }
+    if (gpuMemoryManager.Get(BufferRole::ObjectIndexList).Capacity() <
+        RootIndexCapacity(objectCapacity))
+        throw std::length_error("Root partition requires two index regions");
     if (gpuMemoryManager.Get(BufferRole::CurrentState).LogicalCount() < objectCount ||
         gpuMemoryManager.Get(BufferRole::ObjectControl).LogicalCount() < objectCount)
     {
@@ -1560,7 +1571,6 @@ void RunOctreeConstruction(GLuint boundingBoxShaderProgram, GLuint octreeBuildSh
     glMemoryBarrier(GL_CLIENT_MAPPED_BUFFER_BARRIER_BIT);
     DispatchBounds(boundingBoxShaderProgram, locations, static_cast<GLuint>(objectCount),
                    static_cast<GLuint>(objectCapacity));
-    // glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
     glUseProgram(octreeBuildShaderProgram);
     glUniform1ui(locations.octreeBuildObjectCount, static_cast<GLuint>(objectCount));

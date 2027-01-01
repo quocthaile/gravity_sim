@@ -28,10 +28,6 @@ layout(std430, binding = 0) readonly buffer CurrentStateBuffer
 {
     ObjectState objects[];
 };
-layout(std430, binding = 3) readonly buffer ObjectControlBuffer
-{
-    ObjectControl controls[];
-};
 layout(std430, binding = 7) buffer OctreeNodesBuffer
 {
     OctreeNode nodes[];
@@ -198,7 +194,7 @@ void main()
         uint octantCounts[8];
         for (uint octant = 0u; octant < 8u; ++octant)
         {
-                        octantCounts[octant] = nodeIndex == 0u ? rootBins[octant] : 0u;
+            octantCounts[octant] = nodeIndex == 0u ? rootBins[octant] : 0u;
         }
         double nodeSide = node.boundsMinDiameter.w;
         dvec3 nodeMin = node.boundsMinDiameter.xyz;
@@ -233,27 +229,48 @@ void main()
             return;
         }
 
-        uint childCursor = objectStart;
-        for (uint octant = 0u; octant < 8u; ++octant)
+        if (nodeIndex == 0u)
         {
-            for (uint scanIndex = childCursor; scanIndex < objectStart + objectCount; ++scanIndex)
+            // A is already partitioned. Validate the eight ranges before publishing them.
+            uint remaining = objectCount;
+            for (uint octant = 0u; octant < 8u; ++octant)
             {
-                uint objectIndex = objectIndices[scanIndex];
-                uint objectOctant =
-                    GetOctant(objects[objectIndex].position.xyz, nodeMin, nodeSide);
-                if (objectOctant == octant)
+                if (octantCounts[octant] > remaining)
                 {
-                    uint displacedObject = objectIndices[childCursor];
-                    objectIndices[childCursor] = objectIndex;
-                    objectIndices[scanIndex] = displacedObject;
-                    ++childCursor;
+                    SetBuildFailure(6u);
+                    return;
                 }
+                remaining -= octantCounts[octant];
+            }
+            if (remaining != 0u)
+            {
+                SetBuildFailure(6u);
+                return;
             }
         }
-        if (childCursor != objectStart + objectCount)
+        else
         {
-            SetBuildFailure(6u);
-            return;
+            uint childCursor = objectStart;
+            for (uint octant = 0u; octant < 8u; ++octant)
+            {
+                for (uint scanIndex = childCursor; scanIndex < objectStart + objectCount; ++scanIndex)
+                {
+                    uint objectIndex = objectIndices[scanIndex];
+                    uint objectOctant = GetOctant(objects[objectIndex].position.xyz, nodeMin, nodeSide);
+                    if (objectOctant == octant)
+                    {
+                        uint displacedObject = objectIndices[childCursor];
+                        objectIndices[childCursor] = objectIndex;
+                        objectIndices[scanIndex] = displacedObject;
+                        ++childCursor;
+                    }
+                }
+            }
+            if (childCursor != objectStart + objectCount)
+            {
+                SetBuildFailure(6u);
+                return;
+            }
         }
 
         uint firstChildIndex = metadata.counts.y;
