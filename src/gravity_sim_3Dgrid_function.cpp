@@ -25,6 +25,8 @@ ObjectMesh objectMesh;
 
 namespace
 {
+constexpr GLuint kBoundsMaxGroups = 64u;
+constexpr std::size_t kBoundsWords = 8u + 16u * kBoundsMaxGroups;
 void ValidateOctreeStorageCapacity(std::size_t objectCapacity, std::size_t nodeCapacity)
 {
     GLint64 maxStorageBlockSize = 0;
@@ -55,6 +57,7 @@ void ValidateOctreeStorageCapacity(std::size_t objectCapacity, std::size_t nodeC
     validateBuffer("ObjectIndexList", sizeof(GpuObjectIndex), objectCapacity);
     validateBuffer("ObjectLeafIndex", sizeof(GpuObjectIndex), objectCapacity);
     validateBuffer("OctreeMetadata", sizeof(GpuOctreeMetadata), 1);
+        validateBuffer("TemporaryStorage", sizeof(std::uint32_t), kBoundsWords);
 }
 
 void ResetOctreeMetadata()
@@ -69,6 +72,7 @@ void ValidateOctreeBindings()
     constexpr BufferRole octreeRoles[] = {
         BufferRole::MassField,      BufferRole::OctreeNodes,     BufferRole::ObjectIndexList,
         BufferRole::OctreeMetadata, BufferRole::ObjectLeafIndex,
+        BufferRole::TemporaryStorage,
     };
 
     for (const BufferRole role : octreeRoles)
@@ -180,7 +184,7 @@ void InitializeComputeUniformLocations(const ShaderPrograms &programs,
         getRequiredLocation(programs.barnesHutCompute, "barnesHutCompute", "u_epsilon");
     locations.barnesHutTheta =
         getRequiredLocation(programs.barnesHutCompute, "barnesHutCompute", "u_theta");
-    locations.barnesHutDt = 
+    locations.barnesHutDt =
         getRequiredLocation(programs.barnesHutCompute, "barnesHutCompute", "u_dt");
     locations.collisionObjectCount =
         getRequiredLocation(programs.collisionCompute, "collisionCompute", "u_objectCount");
@@ -389,9 +393,11 @@ GLuint CreateGraphicsProgram(const std::string &vertexFilePath, const std::strin
     return renderingShaderProgram;
 }
 
-GLuint CreateComputeProgram(const std::string &filePath)
+namespace
 {
-    const std::string computeSource = LoadShaderSource(filePath);
+GLuint CompileComputeSource(const std::string &computeSource)
+{
+    // const std::string computeSource = LoadShaderSource(filePath);
     GLuint computeShader = glCreateShader(GL_COMPUTE_SHADER);
     const char *source = computeSource.c_str();
     glShaderSource(computeShader, 1, &source, nullptr);
@@ -427,6 +433,88 @@ GLuint CreateComputeProgram(const std::string &filePath)
 
     glDeleteShader(computeShader);
     return computeShaderProgram;
+}
+
+struct BoundsVariant
+{
+    GLuint program = 0;
+    GLuint localX = 0;
+};
+
+BoundsVariant boundsVariants[] = {{0, 64}, {0, 128}, {0, 256}};
+GLuint boundsGroupLimit = 0;
+void DestroyBoundsVariants()
+{
+    for (auto &v : boundsVariants)
+    {
+        if (v.program != 0)
+            glDeleteProgram(v.program);
+        v.program = 0;
+    }
+    boundsGroupLimit = 0;
+}
+
+void InitializeBoundsVariants()
+{
+    GLint maxThreads = 0, maxX = 0, maxGroups = 0, sharedBytes = 0;
+    glGetIntegerv(GL_MAX_COMPUTE_WORK_GROUP_INVOCATIONS, &maxThreads);
+    glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_SIZE, 0, &maxX);
+    glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_COUNT, 0, &maxGroups);
+    glGetIntegerv(GL_MAX_COMPUTE_SHARED_MEMORY_SIZE, &sharedBytes);
+    const GLint limit = std::min({maxThreads, maxX, sharedBytes / 64});
+    if (limit < 32 || maxGroups < 1)
+        throw std::runtime_error("Insufficient compute resources for bounding box");
+
+    const auto source = LoadShaderSource("shaders/bounding_box.comp");
+    const auto end = source.find('\n');
+    if (source.compare(0, 8, "#version") != 0 || end == std::string::npos)
+        throw std::runtime_error("Missing #version in bounding_box.comp");
+
+    DestroyBoundsVariants();
+    boundsGroupLimit = std::min(kBoundsMaxGroups, static_cast<GLuint>(maxGroups));
+    try
+    {
+        for (auto &v : boundsVariants)
+        {
+            if (v.localX > static_cast<GLuint>(limit))
+                break;
+            std::string variant = source;
+            variant.insert(end + 1, "#define LOCAL_X " + std::to_string(v.localX) + "\n");
+            v.program = CompileComputeSource(variant);
+        }
+    }
+    catch (...)
+    {
+        DestroyBoundsVariants();
+        throw;
+    }
+}
+
+void DispatchBounds(GLuint defaultProgram, const ComputeUniformLocations &locations,
+                    GLuint objectCount, GLuint capacity)
+{
+    if (boundsGroupLimit == 0 || defaultProgram == 0)
+        throw std::logic_error("Bounding box programs are not initialized");
+
+    BoundsVariant selected{defaultProgram, 32};
+    for (const auto &v : boundsVariants)
+    {
+        if (objectCount <= selected.localX || v.program == 0)
+            break;
+        selected = v;
+    }
+    const GLuint needed = objectCount == 0 ? 1u : 1u + (objectCount - 1u) / selected.localX;
+    const GLuint groups = std::min(needed, boundsGroupLimit);
+    glUseProgram(selected.program);
+    glUniform1ui(locations.boundingBoxObjectCount, objectCount);
+    glUniform1ui(locations.boundingBoxObjectCapacity, capacity);
+    glDispatchCompute(groups, 1, 1);
+}
+} // namespace
+
+GLuint CreateComputeProgram(const std::string &filePath)
+{
+    return CompileComputeSource(LoadShaderSource(filePath));
 }
 
 void CreateMeshBuffers(GLuint &VAO, GLuint &VBO, const float *vertices, size_t vertexCount,
@@ -837,8 +925,14 @@ void ComputePipeline(const std::vector<glm::vec4> &gridVertices)
     gpuMemoryManager.Create({BufferRole::ObjectLeafIndex, GL_SHADER_STORAGE_BUFFER,
                              GpuStorageMode::GpuResident, CpuAccess::None, MappingMode::None,
                              sizeof(GpuObjectIndex), objectStateCapacity});
+    gpuMemoryManager.Create({BufferRole::TemporaryStorage, GL_SHADER_STORAGE_BUFFER,
+                             GpuStorageMode::GpuResident, CpuAccess::None, MappingMode::None,
+                             sizeof(std::uint32_t), kBoundsWords});
+    const std::uint32_t zero = 0;
+    gpuMemoryManager.Upload(BufferRole::TemporaryStorage, &zero, sizeof(zero), 1);
     ResetOctreeMetadata();
     ValidateOctreeBindings();
+    InitializeBoundsVariants();
     gpuMemoryManager.Create({BufferRole::BaseGrid, GL_SHADER_STORAGE_BUFFER,
                              GpuStorageMode::GpuResident, CpuAccess::None, MappingMode::None,
                              sizeof(glm::vec4), gridVertices.size()});
@@ -1469,10 +1563,8 @@ void RunOctreeConstruction(GLuint boundingBoxShaderProgram, GLuint octreeBuildSh
     }
 
     glMemoryBarrier(GL_CLIENT_MAPPED_BUFFER_BARRIER_BIT);
-    glUseProgram(boundingBoxShaderProgram);
-    glUniform1ui(locations.boundingBoxObjectCount, static_cast<GLuint>(objectCount));
-    glUniform1ui(locations.boundingBoxObjectCapacity, static_cast<GLuint>(objectCapacity));
-    glDispatchCompute(1, 1, 1);
+    DispatchBounds(boundingBoxShaderProgram, locations, static_cast<GLuint>(objectCount),
+                   static_cast<GLuint>(objectCapacity));
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
     glUseProgram(octreeBuildShaderProgram);
@@ -1678,9 +1770,12 @@ void RunBarnesHutStateTransition(GLuint barnesHutShaderProgram, GLuint collision
 
     glMemoryBarrier(GL_CLIENT_MAPPED_BUFFER_BARRIER_BIT);
     using Stage = FramePerformance::GpuStage;
-    RunGpuStage(
-        timer, Stage::BarnesHutTraversal, [&]
-        { RunBarnesHutCompute(barnesHutShaderProgram, locations, objectCount, epsilon, theta, timeStep); });
+    RunGpuStage(timer, Stage::BarnesHutTraversal,
+                [&]
+                {
+                    RunBarnesHutCompute(barnesHutShaderProgram, locations, objectCount, epsilon,
+                                        theta, timeStep);
+                });
 
     if (!paused && trajectory != nullptr)
     {
@@ -1770,6 +1865,7 @@ void Cleanup(const ShaderPrograms &shaderPrograms)
     glDeleteVertexArrays(1, &gridVAO);
     glDeleteBuffers(1, &gridEBO);
     gpuMemoryManager.Shutdown();
+    DestroyBoundsVariants();
     glDeleteProgram(shaderPrograms.gridRendering);
     glDeleteProgram(shaderPrograms.gridCompute);
     glDeleteProgram(shaderPrograms.boundingBoxCompute);
@@ -1778,7 +1874,6 @@ void Cleanup(const ShaderPrograms &shaderPrograms)
     glDeleteProgram(shaderPrograms.barnesHutCompute);
     glDeleteProgram(shaderPrograms.collisionCompute);
     glDeleteProgram(shaderPrograms.objectRendering);
-    // glDeleteProgram(shaderPrograms.nbodyCompute);
     glDeleteProgram(shaderPrograms.integrateCompute);
 
     objs.clear();
@@ -2057,7 +2152,7 @@ std::vector<float> CreateGridVertices(float size, int divisions)
 
     float step = size / divisions;
     float halfSize = size / 2.0f;
-    float baseY = -800.0f;
+    float baseY = -900.0f;
 
     for (int zStep = 0; zStep <= divisions; ++zStep)
     {

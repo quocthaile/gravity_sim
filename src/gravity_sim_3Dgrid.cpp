@@ -119,7 +119,7 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
 
     std::size_t simulationStep = 0;
 
-    constexpr double barnesHutTheta = 0.5;
+    constexpr double barnesHutTheta = 0.001;
 
     lastFrame = static_cast<double>(glfwGetTime());
 
@@ -180,20 +180,6 @@ int RunSimulation(GLFWwindow *window, FramePerformance *performance,
 
         if (measure)
             performance->EndSimulationStep();
-
-        // RunOctreeConstruction(shaderPrograms.boundingBoxCompute,
-        // shaderPrograms.octreeBuildCompute,
-        //                       computeUniformLocations, objectCount);
-        // RunMassAggregation(shaderPrograms.massAggregationCompute, objectCount, false);
-        // RunBarnesHutStateTransition(
-        //     shaderPrograms.barnesHutCompute, shaderPrograms.collisionCompute,
-        //     shaderPrograms.integrateCompute, computeUniformLocations, objectCount, epsilon,
-        //     barnesHutTheta, pause, dt, accuracy, simulationStep);
-
-        // if (!pause)
-        // {
-        //     ++simulationStep;
-        // }
 
         if (!pause)
         {

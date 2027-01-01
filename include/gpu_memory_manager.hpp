@@ -16,7 +16,7 @@ enum class BufferRole : std::uint8_t
     MassField,
     OctreeNodes,
     ObjectIndexList,
-    AccelerationField,
+    TemporaryStorage,
     OctreeMetadata,
     ObjectLeafIndex,
     ObjectDerived,
@@ -67,7 +67,7 @@ constexpr GLuint BindingFor(BufferRole role)
         return 7;
     case BufferRole::ObjectIndexList:
         return 8;
-    case BufferRole::AccelerationField:
+    case BufferRole::TemporaryStorage:
         return 9;
     case BufferRole::OctreeMetadata:
         return 10;
@@ -81,13 +81,14 @@ constexpr GLuint BindingFor(BufferRole role)
         return 14;
     case BufferRole::ObjectCollision:
         return 15;
-    }
+    };
     return 0;
 }
 
 static_assert(BindingFor(BufferRole::MassField) == 6);
 static_assert(BindingFor(BufferRole::OctreeNodes) == 7);
 static_assert(BindingFor(BufferRole::ObjectIndexList) == 8);
+static_assert(BindingFor(BufferRole::TemporaryStorage) == 9);
 static_assert(BindingFor(BufferRole::OctreeMetadata) == 10);
 static_assert(BindingFor(BufferRole::ObjectLeafIndex) == 11);
 

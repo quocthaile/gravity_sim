@@ -1161,7 +1161,7 @@ std::vector<float> CreateGridVertices(float size, int divisions)
 
     float step = size / divisions;
     float halfSize = size / 2.0f;
-    float baseY = -800.0f;
+    float baseY = -900.0f;
 
     for (int zStep = 0; zStep <= divisions; ++zStep)
     {

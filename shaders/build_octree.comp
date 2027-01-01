@@ -96,11 +96,6 @@ void main()
         return;
     }
 
-    for (uint objectIndex = 0u; objectIndex < u_objectCapacity; ++objectIndex)
-    {
-        objectLeafIndices[objectIndex] = 0xFFFFFFFFu;
-    }
-
     if (metadata.configuration.w == 6u)
     {
         return;

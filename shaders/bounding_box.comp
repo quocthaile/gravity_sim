@@ -1,6 +1,9 @@
 #version 440 core
 
-layout(local_size_x = 1) in;
+#ifndef LOCAL_X
+#define LOCAL_X 32
+#endif
+layout(local_size_x = LOCAL_X) in;
 
 struct ObjectState
 {
@@ -37,8 +40,29 @@ layout(std430, binding = 10) buffer OctreeMetadataBuffer
     OctreeMetadata metadata;
 };
 
-uniform uint u_objectCount;
-uniform uint u_objectCapacity;
+layout(std430, binding = 11) writeonly buffer ObjectLeafIndexBuffer
+{
+    uint objectLeafIndices[];
+};
+
+struct PartialBounds
+{
+    dvec4 lo; // xyz = min, w = number of active objects
+    dvec4 hi; // xyz = max, w = invalid position flag
+};
+
+layout(std430, binding = 9) coherent buffer TemporaryStorage
+{
+    uint completed;
+    // std430 aligns the first dvec4 to byte 32.
+    PartialBounds partials[];
+};
+
+// Identical uniform locations across all LOCAL_X variants.
+layout(location = 0) uniform uint u_objectCount;
+layout(location = 1) uniform uint u_objectCapacity;
+shared dvec4 minima[LOCAL_X];
+shared dvec4 maxima[LOCAL_X];
 
 void SetInvalidBounds()
 {
@@ -48,7 +72,7 @@ void SetInvalidBounds()
     metadata.rootBoundsMax = vec4(0.0);
 }
 
-void main()
+void FinishBounds(dvec4 lo, dvec4 hi)
 {
     metadata.counts = uvec4(0u, 0u, 0u, 0xFFFFFFFFu);
     metadata.configuration.x = 16u;
@@ -63,29 +87,15 @@ void main()
         return;
     }
 
-    dvec3 boundsMin = dvec3(3.402823466e+38);
-    dvec3 boundsMax = dvec3(-3.402823466e+38);
-    uint activeObjectCount = 0u;
-
-    for (uint objectIndex = 0u; objectIndex < u_objectCount; ++objectIndex)
+    if (hi.w != 0.0)
     {
-        if (controls[objectIndex].initializing != 0u)
-        {
-            continue;
-        }
-
-        dvec3 position = objects[objectIndex].position.xyz;
-        if (any(isnan(position)) || any(isinf(position)))
-        {
-            SetInvalidBounds();
-            return;
-        }
-
-        boundsMin = min(boundsMin, position);
-        boundsMax = max(boundsMax, position);
-        ++activeObjectCount;
+        SetInvalidBounds();
+        return;
     }
 
+    dvec3 boundsMin = lo.xyz;
+    dvec3 boundsMax = hi.xyz;
+    uint activeObjectCount = uint(lo.w);
     metadata.counts.x = activeObjectCount;
     if (activeObjectCount == 0u)
     {
@@ -121,4 +131,71 @@ void main()
     }
 
     metadata.configuration.w = 1u;
+}
+
+void main()
+{
+    uint lane = gl_LocalInvocationID.x;
+    uint stride = gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+    dvec4 lo = dvec4(dvec3(3.402823466e+38), 0.0);
+    dvec4 hi = dvec4(dvec3(-3.402823466e+38), 0.0);
+
+    // Reset the full capacity. Only active objects contribute to the bounds.
+    for (uint i = gl_GlobalInvocationID.x; i < u_objectCapacity; i += stride)
+    {
+        objectLeafIndices[i] = 0xFFFFFFFFu;
+        if (i >= u_objectCount || controls[i].initializing != 0u)
+            continue;
+        dvec3 p = objects[i].position.xyz;
+        if (any(isnan(p)) || any(isinf(p)))
+        {
+            hi.w = 1.0;
+            continue;
+        }
+        lo.xyz = min(lo.xyz, p);
+        hi.xyz = max(hi.xyz, p);
+        lo.w += 1.0;
+    }
+
+    minima[lane] = lo;
+    maxima[lane] = hi;
+    barrier();
+    for (uint halfSize = gl_WorkGroupSize.x / 2u; halfSize > 0u; halfSize >>= 1u)
+    {
+        if (lane < halfSize)
+        {
+            dvec4 a = minima[lane + halfSize];
+            dvec4 b = maxima[lane + halfSize];
+            lo = dvec4(min(lo.xyz, a.xyz), lo.w + a.w);
+            hi = max(hi, b);
+            minima[lane] = lo;
+            maxima[lane] = hi;
+        }
+        barrier();
+    }
+    if (lane != 0u)
+        return;
+
+    uint groups = gl_NumWorkGroups.x;
+    if (groups > 1u)
+    {
+        uint g = gl_WorkGroupID.x;
+        partials[g].lo = lo;
+        partials[g].hi = hi;
+        memoryBarrierBuffer();
+        // Only the last publisher reads all partials. No workgroup spins.
+        if (atomicAdd(completed, 1u) != groups - 1u)
+            return;
+        memoryBarrierBuffer();
+        lo = partials[0].lo;
+        hi = partials[0].hi;
+        for (uint j = 1u; j < groups; ++j)
+        {
+            dvec4 a = partials[j].lo;
+            lo = dvec4(min(lo.xyz, a.xyz), lo.w + a.w);
+            hi = max(hi, partials[j].hi);
+        }
+        atomicExchange(completed, 0u);
+    }
+    FinishBounds(lo, hi);
 }
