@@ -1,6 +1,12 @@
 #version 440 core
 
-layout(local_size_x = 1) in;
+#ifndef LOCAL_X
+#define LOCAL_X 32
+#endif
+layout(local_size_x = LOCAL_X) in;
+const uint MAX_DEPTH = 16u;
+layout(location = 0) uniform uint u_depth;
+shared dvec4 bank[2][LOCAL_X];
 
 struct ObjectState
 {
@@ -54,6 +60,10 @@ layout(std430, binding = 8) readonly buffer ObjectIndexListBuffer
 {
     uint objectIndices[];
 };
+layout(std430, binding = 9) readonly buffer MassSchedule
+{
+    layout(offset = 6208) uvec4 massJobs[MAX_DEPTH + 2u];
+};
 layout(std430, binding = 10) buffer OctreeMetadataBuffer
 {
     OctreeMetadata metadata;
@@ -64,118 +74,145 @@ const uint kStatusValid = 3u;
 const uint kStatusInvalidAggregate = 7u;
 const uint kNodeFlagLeaf = 2u;
 
-bool IsFinite(float value)
+dvec4 InvalidAggregate()
 {
-    return !isnan(value) && !isinf(value);
+    atomicExchange(metadata.configuration.w, kStatusInvalidAggregate);
+    return dvec4(0.0);
 }
 
-void FailAggregation()
+dvec4 AggregateNode(uint id, uint depth, bool fromShared, uint readBank)
 {
-    metadata.configuration.w = kStatusInvalidAggregate;
+    OctreeNode node = nodes[id];
+    if (node.range.z != depth || (node.links.w & 1u) == 0u)
+        return InvalidAggregate();
+
+    double totalMass = 0.0;
+    dvec3 weightedPosition = dvec3(0.0);
+    if ((node.links.w & kNodeFlagLeaf) != 0u)
+    {
+        uint start = node.range.x;
+        uint count = node.range.y;
+        uint total = metadata.counts.x;
+        if (count == 0u || start > total || count > total - start ||
+            total > uint(objectIndices.length()) / 2u)
+            return InvalidAggregate();
+
+        // The builder publishes every completed leaf in region A.
+        for (uint i = 0u; i < count; ++i)
+        {
+            uint obj = objectIndices[start + i];
+            if (obj >= uint(physical.length()) || obj >= uint(objects.length()))
+                return InvalidAggregate();
+            double mass = physical[obj].massDensity.x;
+            dvec3 position = objects[obj].position.xyz;
+            if (isnan(mass) || isinf(mass) || any(isnan(position)) || any(isinf(position)))
+                return InvalidAggregate();
+            totalMass += mass;
+            weightedPosition += position * mass;
+        }
+    }
+    else
+    {
+        if (depth >= MAX_DEPTH)
+            return InvalidAggregate();
+        uint firstChild = node.links.x;
+        uint count = node.links.y;
+        uint begin = massJobs[depth + 1u].w;
+        uint end = massJobs[depth + 2u].w;
+        if (count == 0u || count > 8u || firstChild <= id || firstChild < begin ||
+            firstChild > end || count > end - firstChild || end > metadata.counts.y ||
+            (fromShared && end - begin > gl_WorkGroupSize.x))
+            return InvalidAggregate();
+
+        // Keep the original order of children, including floating-point additions.
+        for (uint i = 0u; i < count; ++i)
+        {
+            uint child = firstChild + i;
+            dvec4 item;
+            if (fromShared)
+                item = bank[readBank][child - begin];
+            else
+                item = aggregates[child].centerMass;
+            if (any(isnan(item)) || any(isinf(item)))
+                return InvalidAggregate();
+            totalMass += item.w;
+            weightedPosition += item.xyz * item.w;
+        }
+    }
+
+    if (isnan(totalMass) || isinf(totalMass) ||
+        any(isnan(weightedPosition)) || any(isinf(weightedPosition)))
+        return InvalidAggregate();
+    dvec3 center = dvec3(0.0);
+    if (totalMass != 0.0)
+        center = weightedPosition / totalMass;
+    if (any(isnan(center)) || any(isinf(center)))
+        return InvalidAggregate();
+    return dvec4(center, totalMass);
 }
 
 void main()
 {
-    if (metadata.configuration.w == kStatusEmpty)
+    uint lane = gl_LocalInvocationID.x;
+    uint index = gl_GlobalInvocationID.x;
+    uint total = metadata.counts.y;
+    uvec4 info = massJobs[MAX_DEPTH + 1u];
+
+    if (massJobs[0].x == 0u)
+        return;
+    if (total == 0u)
     {
-        aggregates[0].centerMass = vec4(0.0);
+        if (index == 0u && u_depth == 0u)
+            aggregates[0].centerMass = dvec4(0.0);
         return;
     }
-    if (metadata.configuration.w != kStatusValid)
+    if (info.x > MAX_DEPTH || info.w != total || total > metadata.configuration.z ||
+        total > uint(nodes.length()) || total > uint(aggregates.length()) ||
+        massJobs[0].w != 0u || massJobs[1].w != 1u || u_depth > MAX_DEPTH)
     {
+        if (index == 0u)
+            InvalidAggregate();
         return;
     }
 
-    uint nodeCount = metadata.counts.y;
-    uint activeObjectCount = metadata.counts.x;
-    if (nodeCount == 0u || nodeCount > metadata.configuration.z)
+    if (u_depth != 0u)
     {
-        FailAggregation();
-        return;
-    }
-
-    for (uint reverseIndex = 0u; reverseIndex < nodeCount; ++reverseIndex)
-    {
-        uint nodeIndex = nodeCount - 1u - reverseIndex;
-        OctreeNode node = nodes[nodeIndex];
-        double totalMass = 0.0;
-        dvec3 weightedPosition = dvec3(0.0);
-
-        if ((node.links.w & kNodeFlagLeaf) != 0u)
+        uint first = massJobs[u_depth].w;
+        uint end = massJobs[u_depth + 1u].w;
+        if (first > end || end > total || u_depth <= info.x)
         {
-            uint firstObject = node.range.x;
-            uint objectCount = node.range.y;
-            if (firstObject > activeObjectCount ||
-                objectCount > activeObjectCount - firstObject)
-            {
-                FailAggregation();
-                return;
-            }
-
-            for (uint offset = 0u; offset < objectCount; ++offset)
-            {
-                uint objectIndex = objectIndices[firstObject + offset];
-                if (objectIndex >= uint(physical.length()) ||
-                    objectIndex >= uint(objects.length()))
-                {
-                    FailAggregation();
-                    return;
-                }
-
-                double mass = physical[objectIndex].massDensity.x;
-                dvec3 position = objects[objectIndex].position.xyz;
-                if (isnan(mass) || isinf(mass) || any(isnan(position)) || any(isinf(position)))
-                {
-                    FailAggregation();
-                    return;
-                }
-                totalMass += mass;
-                weightedPosition += dvec3(position) * mass;
-            }
-        }
-        else
-        {
-            uint childIndex = node.links.x;
-            uint childCount = node.links.y;
-            if (childCount == 0u || childIndex > nodeCount ||
-                childCount > nodeCount - childIndex || childIndex <= nodeIndex)
-            {
-                FailAggregation();
-                return;
-            }
-
-            for (uint childOffset = 0u; childOffset < childCount; ++childOffset)
-            {
-                dvec4 childAggregate = aggregates[childIndex + childOffset].centerMass;
-                if (any(isnan(childAggregate)) || any(isinf(childAggregate)))
-                {
-                    FailAggregation();
-                    return;
-                }
-                double childMass = childAggregate.w;
-                totalMass += childMass;
-                weightedPosition += dvec3(childAggregate.xyz) * childMass;
-            }
-        }
-
-        if (isnan(totalMass) || isinf(totalMass) || any(isnan(weightedPosition)) ||
-            any(isinf(weightedPosition)))
-        {
-            FailAggregation();
+            if (index == 0u)
+                InvalidAggregate();
             return;
         }
-
-        dvec3 centerOfMass = dvec3(0.0);
-        if (totalMass != 0.0)
+        uint stride = gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+        for (uint i = index; i < end - first; i += stride)
         {
-            centerOfMass = weightedPosition / totalMass;
+            uint id = first + i;
+            aggregates[id].centerMass = AggregateNode(id, u_depth, false, 0u);
         }
-        dvec4 aggregate = dvec4(dvec3(centerOfMass), totalMass);
-        if (any(isnan(aggregate)) || any(isinf(aggregate)))
+        return;
+    }
+    uint writeBank = 0u;
+    for (uint step = 0u; step <= info.x; ++step)
+    {
+        uint depth = info.x - step;
+        uint first = massJobs[depth].w;
+        uint end = massJobs[depth + 1u].w;
+        if (first >= end || end > total || end - first > gl_WorkGroupSize.x)
         {
-            FailAggregation();
+            if (lane == 0u)
+                InvalidAggregate();
             return;
         }
-        aggregates[nodeIndex].centerMass = aggregate;
+        if (lane < end - first)
+        {
+            uint id = first + lane;
+            dvec4 result = AggregateNode(id, depth, step != 0u, writeBank ^ 1u);
+            bank[writeBank][lane] = result;
+            aggregates[id].centerMass = result;
+        }
+        barrier();
+        writeBank ^= 1u;
     }
 }

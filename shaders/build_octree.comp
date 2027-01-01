@@ -63,6 +63,7 @@ layout(std430, binding = 9) coherent buffer TemporaryStorage
     uint rootBins[8];
     Level levels[MAX_DEPTH + 1u]; // offset 64, stride 16 bytes
     uint wideCount[MAX_DEPTH + 1u];
+    layout(offset = 6208) uvec4 massJobs[MAX_DEPTH + 2u];
 };
 layout(std430, binding = 10) buffer OctreeMetadataBuffer
 {
@@ -131,7 +132,8 @@ void BeginBuild()
         ++reuses;
         return;
     }
-
+    for (uint d = 0u; d <= MAX_DEPTH + 1u; ++d)
+        massJobs[d] = uvec4(0u, 1u, 1u, 0u);
     ++rebuilds;
     lastN = u_objectCount;
     rebuildReasonMask = 0u;
@@ -148,6 +150,7 @@ void BeginBuild()
     }
     if (metadata.configuration.w == 2u)
     {
+        massJobs[0].x = 1u;
         metadata.counts.y = 0u;
         metadata.counts.z = 0u;
         metadata.counts.w = 0xFFFFFFFFu;
@@ -525,7 +528,29 @@ void FinishBuild()
         SetBuildFailure(failure == 0u ? 9u : failure);
         return;
     }
-    metadata.counts.y = FirstNode(MAX_DEPTH + 1u);
+    uint first = 0u;
+    uint top = 0u;
+    bool separate = false;
+    for (uint d = 0u; d <= MAX_DEPTH; ++d)
+    {
+        uint width = levels[d].count;
+        if (width > gl_WorkGroupSize.x)
+            separate = true;
+        uint groups = 0u;
+        if (width != 0u)
+        {
+            if (separate)
+                groups = min(u_groupLimit, 1u + (width - 1u) / gl_WorkGroupSize.x);
+            else
+                top = d;
+        }
+        // xyz = dispatch command, w = first node at this depth.
+        massJobs[d] = uvec4(groups, 1u, 1u, first);
+        first += width;
+    }
+    massJobs[0].x = 1u;
+    massJobs[MAX_DEPTH + 1u] = uvec4(top, 0u, 0u, first);
+    metadata.counts.y = first;
     metadata.counts.z = leafCount;
     metadata.configuration.w = 3u;
 }

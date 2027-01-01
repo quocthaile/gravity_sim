@@ -30,6 +30,10 @@ constexpr bool kEnableTreeReuse = true;
 constexpr double kRootMargin = 0.001;
 constexpr bool kPrintTreeStats = false;
 constexpr std::size_t kBoundsWords = 16u + 24u * kBoundsMaxGroups;
+constexpr GLintptr kMassBase = kBoundsWords * sizeof(std::uint32_t);
+constexpr std::size_t kMassJobs = kOctreeMaxDepth + 2u;
+constexpr std::size_t kScratchWords = kBoundsWords + 4u * kMassJobs;
+static_assert(kMassBase == 6208 && sizeof(GLuint) == 4u);
 constexpr GLuint kBuildFinish = kOctreeMaxDepth + 2u;
 constexpr GLuint kBuildFused = kOctreeMaxDepth + 3u;
 constexpr GLintptr kLevelBase = 64;
@@ -76,7 +80,7 @@ void ValidateOctreeStorageCapacity(std::size_t objectCapacity, std::size_t nodeC
     validateBuffer("ObjectIndexList", sizeof(GpuObjectIndex), RootIndexCapacity(objectCapacity));
     validateBuffer("ObjectLeafIndex", sizeof(GpuObjectIndex), objectCapacity);
     validateBuffer("OctreeMetadata", sizeof(GpuOctreeMetadata), 1);
-    validateBuffer("TemporaryStorage", sizeof(std::uint32_t), kBoundsWords);
+    validateBuffer("TemporaryStorage", sizeof(std::uint32_t), kScratchWords);
 }
 
 void ResetOctreeMetadata()
@@ -458,6 +462,7 @@ struct BoundsVariant
     GLuint program = 0;
     GLuint localX = 0;
     GLuint buildProgram = 0;
+    GLuint massProgram = 0;
 };
 
 BoundsVariant boundsVariants[] = {{0, 64}, {0, 128}, {0, 256}};
@@ -472,6 +477,9 @@ void DestroyBoundsVariants()
         if (v.buildProgram != 0)
             glDeleteProgram(v.buildProgram);
         v.buildProgram = 0;
+        if (v.massProgram != 0)
+            glDeleteProgram(v.massProgram);
+        v.massProgram = 0;
     }
     boundsGroupLimit = 0;
 }
@@ -486,7 +494,8 @@ void InitializeBoundsVariants()
 
     const GLint boundsLimit = (sharedBytes - 256) / 73;
     const GLint treeLimit = (sharedBytes - 512) / 5;
-    const GLint limit = std::min({maxThreads, maxX, boundsLimit, treeLimit});
+    const GLint massLimit = sharedBytes / 64;
+    const GLint limit = std::min({maxThreads, maxX, boundsLimit, treeLimit, massLimit});
     if (limit < 32 || maxGroups < 1)
         throw std::runtime_error("Insufficient compute resources for octree shaders");
 
@@ -499,6 +508,11 @@ void InitializeBoundsVariants()
     const auto buildEnd = buildSource.find('\n');
     if (buildSource.compare(0, 8, "#version") != 0 || buildEnd == std::string::npos)
         throw std::runtime_error("Missing #version in build_octree.comp");
+    
+    const auto massSource = LoadShaderSource("shaders/mass_aggregation.comp");
+    const auto massEnd = massSource.find('\n');
+    if (massSource.compare(0, 8, "#version") != 0 || massEnd == std::string::npos)
+        throw std::runtime_error("Missing #version in mass_aggregation.comp");
     DestroyBoundsVariants();
     boundsGroupLimit = std::min(kBoundsMaxGroups, static_cast<GLuint>(maxGroups));
     try
@@ -513,6 +527,9 @@ void InitializeBoundsVariants()
             std::string buildVariant = buildSource;
             buildVariant.insert(buildEnd + 1, "#define LOCAL_X " + std::to_string(v.localX) + "\n");
             v.buildProgram = CompileComputeSource(buildVariant);
+            std::string massVariant = massSource;
+            massVariant.insert(massEnd + 1, "#define LOCAL_X " + std::to_string(v.localX) + "\n");
+            v.massProgram = CompileComputeSource(massVariant);
         }
     }
     catch (...)
@@ -561,21 +578,27 @@ void DispatchBounds(GLuint defaultProgram, const ComputeUniformLocations &locati
     runPass(5u, groups); // Read B and scatter into A in octant order.
 }
 
+BoundsVariant SelectOctreeVariant(GLuint objectCount)
+{
+    BoundsVariant selected{0u, 32u};
+    for (const auto &v : boundsVariants)
+    {
+        if (objectCount <= selected.localX || v.buildProgram == 0u || v.massProgram == 0u)
+            break;
+        selected = v;
+    }
+    return selected;
+}
+
 void DispatchTree(GLuint defaultProgram, const ComputeUniformLocations &locations,
                   GLuint objectCount, GLuint capacity, GLuint scratch)
 {
     if (boundsGroupLimit == 0u || defaultProgram == 0u || scratch == 0u)
         throw std::logic_error("Tree build resources are not initialized");
 
-    GLuint program = defaultProgram;
-    GLuint localX = 32u;
-    for (const auto &v : boundsVariants)
-    {
-        if (objectCount <= localX || v.buildProgram == 0u)
-            break;
-        localX = v.localX;
-        program = v.buildProgram;
-    }
+    const auto selected = SelectOctreeVariant(objectCount);
+    const GLuint localX = selected.localX;
+    const GLuint program = selected.buildProgram != 0u ? selected.buildProgram : defaultProgram;
 
     glUseProgram(program);
     glUniform1ui(locations.octreeBuildObjectCount, objectCount);
@@ -609,6 +632,30 @@ void DispatchTree(GLuint defaultProgram, const ComputeUniformLocations &location
     glDispatchCompute(1, 1, 1);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 }
+
+void DispatchMass(GLuint defaultProgram, GLuint objectCount, GLuint scratch)
+{
+    if (boundsGroupLimit == 0u || defaultProgram == 0u || scratch == 0u)
+        throw std::logic_error("Mass aggregation resources are not initialized");
+    const auto selected = SelectOctreeVariant(objectCount);
+    glUseProgram(selected.massProgram != 0u ? selected.massProgram : defaultProgram);
+    if (objectCount > selected.localX)
+    {
+        glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, scratch);
+        glMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
+        for (GLuint depth = kOctreeMaxDepth; depth > 0u; --depth)
+        {
+            glUniform1ui(0, depth);
+            glDispatchComputeIndirect(kMassBase + kLevelStride * depth);
+            glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+        }
+        glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, 0);
+    }
+    glUniform1ui(0, 0u);
+    glDispatchCompute(1, 1, 1);
+    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+}
+
 } // namespace
 
 GLuint CreateComputeProgram(const std::string &filePath)
@@ -1026,9 +1073,10 @@ void ComputePipeline(const std::vector<glm::vec4> &gridVertices)
                              sizeof(GpuObjectIndex), objectStateCapacity});
     gpuMemoryManager.Create({BufferRole::TemporaryStorage, GL_SHADER_STORAGE_BUFFER,
                              GpuStorageMode::GpuResident, CpuAccess::None, MappingMode::None,
-                             sizeof(std::uint32_t), kBoundsWords});
-    const std::uint32_t header[16] = {};
-    gpuMemoryManager.Upload(BufferRole::TemporaryStorage, header, sizeof(header), 16);
+                             sizeof(std::uint32_t), kScratchWords});
+    const std::uint32_t initialScratch[kScratchWords] = {};
+    gpuMemoryManager.Upload(BufferRole::TemporaryStorage, initialScratch,
+                            sizeof(initialScratch), kScratchWords);
     ResetOctreeMetadata();
     ValidateOctreeBindings();
     InitializeBoundsVariants();
@@ -1654,6 +1702,18 @@ void RunOctreeConstruction(GLuint boundingBoxShaderProgram, GLuint octreeBuildSh
         std::uint32_t wide[kOctreeMaxDepth + 1u] = {};
         glGetBufferSubData(GL_COPY_READ_BUFFER, kLevelBase, sizeof(table), table);
         glGetBufferSubData(GL_COPY_READ_BUFFER, kWideBase, sizeof(wide), wide);
+        std::uint32_t jobs[kMassJobs][4] = {};
+        glGetBufferSubData(GL_COPY_READ_BUFFER, kMassBase, sizeof(jobs), jobs);
+        const auto top = jobs[kOctreeMaxDepth + 1u][0];
+        std::cout << "Mass localX=" << SelectOctreeVariant(static_cast<GLuint>(objectCount)).localX
+                  << " fusedTop=" << top << '\n';
+        for (int d = static_cast<int>(kOctreeMaxDepth); d >= 0; --d)
+        {
+            const auto width = jobs[d + 1][3] - jobs[d][3];
+            if (width != 0u)
+                std::cout << "Mass depth=" << d << " nodes=" << width << " groupsX=" << jobs[d][0]
+                          << (static_cast<GLuint>(d) <= top ? " fused" : " indirect") << '\n';
+        }
         for (GLuint d = 0; d <= kOctreeMaxDepth && table[d][3] != 0u; ++d)
             std::cout << "depth=" << d << " nodes=" << table[d][3] << " wide=" << wide[d]
                       << " groupsX=" << table[d][0] << '\n';
@@ -1679,9 +1739,10 @@ void RunOctreeConstruction(GLuint boundingBoxShaderProgram, GLuint octreeBuildSh
 
 void RunMassAggregation(GLuint computeShaderProgram, size_t objectCount, bool validateDebug)
 {
-    glUseProgram(computeShaderProgram);
-    glDispatchCompute(1, 1, 1);
-    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+    if (objectCount > std::numeric_limits<GLuint>::max())
+        throw std::length_error("Mass aggregation object count exceeds GLuint");
+    DispatchMass(computeShaderProgram, static_cast<GLuint>(objectCount),
+                 gpuMemoryManager.Get(BufferRole::TemporaryStorage).Handle());
 
 #if defined(_DEBUG) || !defined(NDEBUG)
     glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT | GL_CLIENT_MAPPED_BUFFER_BARRIER_BIT |
