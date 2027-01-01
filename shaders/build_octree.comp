@@ -278,7 +278,7 @@ bool EmitChildren(uint id, OctreeNode node, uint depth, uint nextFirst,
         nodes[child].boundsMax = dvec4(childMin + dvec3(halfSide), 0.0);
     }
     nodes[id].links = uvec4(first, children, mask, 1u);
-    nodes[id].range = uvec4(0u, 0u, depth, 0u);
+    nodes[id].range = uvec4(start, count, depth, 0u);
     return true;
 }
 

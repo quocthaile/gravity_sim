@@ -1,6 +1,12 @@
 #version 440 core
 
-layout(local_size_x = 64) in;
+#ifndef LOCAL_X
+#define LOCAL_X 32
+#endif
+#ifndef BH_TEAM
+#define BH_TEAM 0
+#endif
+layout(local_size_x = LOCAL_X) in;
 
 struct ObjectState
 {
@@ -84,11 +90,11 @@ layout(std430, binding = 13) writeonly buffer ObjectAccelerationBuffer
     ObjectAcceleration accelerations[];
 };
 
-uniform uint u_objectCount;
-uniform double u_gravitationalConstant;
-uniform double u_epsilon;
-uniform double u_theta;
-uniform double u_dt;
+layout(location = 0) uniform uint u_objectCount;
+layout(location = 1) uniform double u_gravitationalConstant;
+layout(location = 2) uniform double u_epsilon;
+layout(location = 3) uniform double u_theta;
+layout(location = 4) uniform double u_dt;
 
 const uint kStatusEmpty = 2u;
 const uint kStatusValid = 3u;
@@ -96,209 +102,285 @@ const uint kStatusTraversalStackOverflow = 8u;
 const uint kStatusInvalidTree = 9u;
 const uint kStatusNonFiniteAcceleration = 10u;
 const uint kNodeFlagLeaf = 2u;
-const uint kMaxTraversalStack = 8u * 16u + 1u;
+const uint MAX_DEPTH = 16u;
+const uint INVALID = 0u;
+const uint LEAF = 1u;
+const uint AGGREGATE = 2u;
+const uint OPEN = 3u;
+shared uint treeStatus;
 
 void ReportFailure(uint status)
 {
     atomicCompSwap(metadata.configuration.w, kStatusValid, status);
 }
 
-double AccelerationMagnitude(double sourceMass, double distance, double epsilon)
+bool Finite(dvec3 v)
 {
-    double distanceMeters = distance * 1000.0;
-    double softenedDistanceSquared =
-        distanceMeters * distanceMeters + epsilon * epsilon;
-    return u_gravitationalConstant * sourceMass / softenedDistanceSquared;
+    return !any(isnan(v)) && !any(isinf(v));
+}
+
+bool TreeReady()
+{
+    return treeStatus == kStatusValid && metadata.counts.x > 0u &&
+           metadata.counts.x <= u_objectCount &&
+           metadata.counts.x <= uint(objectIndices.length()) / 2u &&
+           metadata.counts.y > 0u && metadata.counts.y <= metadata.configuration.z &&
+           metadata.counts.y <= uint(nodes.length()) &&
+           metadata.counts.y <= uint(aggregates.length()) &&
+           u_theta > 0.0 && !isinf(u_theta) && !isnan(u_theta);
+}
+
+uint Classify(uint id, uint depth, dvec3 p, out OctreeNode node)
+{
+    if (id >= metadata.counts.y)
+        return INVALID;
+    node = nodes[id];
+    if ((node.links.w & 1u) == 0u || node.range.z != depth ||
+        node.range.y == 0u || node.range.x > metadata.counts.x ||
+        node.range.y > metadata.counts.x - node.range.x)
+        return INVALID;
+    if ((node.links.w & kNodeFlagLeaf) != 0u)
+        return LEAF;
+    if (depth >= MAX_DEPTH || node.links.x <= id || node.links.x > metadata.counts.y ||
+        node.links.y == 0u || node.links.y > metadata.counts.y - node.links.x ||
+        (node.links.z & 0xFFFFFF00u) != 0u || uint(bitCount(node.links.z)) != node.links.y)
+        return INVALID;
+
+    dvec4 m = aggregates[id].centerMass;
+    if (any(isnan(m)) || any(isinf(m)))
+        return INVALID;
+    bool inside = all(greaterThanEqual(p, node.boundsMinDiameter.xyz)) &&
+                  all(lessThanEqual(p, node.boundsMax.xyz));
+    double d = length(m.xyz - p);
+    if (!inside && m.w != 0.0 && d > 0.0 && node.boundsMinDiameter.w / d < u_theta)
+        return AGGREGATE;
+    return OPEN;
+}
+
+bool Evaluate(uint target, uint kind, uint index, out dvec4 term)
+{
+    term = dvec4(0.0);
+    dvec4 source;
+    if (kind == LEAF)
+    {
+        if (index >= u_objectCount)
+            return false;
+        if (index == target || controls[index].initializing != 0u)
+            return true;
+        source = dvec4(objects[index].position.xyz, physical[index].massDensity.x);
+    }
+    else
+        source = aggregates[index].centerMass;
+
+    dvec3 delta = source.xyz - objects[target].position.xyz;
+    double d = length(delta);
+    if (d <= 0.0)
+        return true;
+    dvec3 direction = delta / d;
+    d *= 1000.0;
+    double denominator = d * d + u_epsilon * u_epsilon;
+    double targetMass = physical[target].massDensity.x;
+    double Gforce = u_gravitationalConstant * targetMass * source.w / denominator;
+    dvec3 acc = direction * (Gforce / targetMass);
+    term = dvec4(acc, 1.0);
+    return true;
+}
+
+void Accumulate(dvec4 term, inout dvec3 total, inout dvec3 velocity)
+{
+    if (term.w != 0.0)
+    {
+        total += term.xyz;
+        velocity += term.xyz * u_dt;
+    }
+}
+
+void StoreTarget(uint target, dvec3 total, dvec3 velocity, uint error)
+{
+    if (error == 0u && (!Finite(total) || !Finite(velocity)))
+        error = kStatusNonFiniteAcceleration;
+    if (error != 0u)
+    {
+        ReportFailure(error);
+        total = dvec3(0.0);
+        velocity = objects[target].velocity.xyz;
+    }
+    accelerations[target].acceleration = dvec4(total, 0.0);
+    nextState[target].velocity = dvec4(velocity, objects[target].velocity.w);
+}
+
+#if BH_TEAM
+
+shared uint frontier[2][LOCAL_X];
+shared uint queued[2];
+shared uint teamError;
+shared uvec2 task[LOCAL_X];
+shared dvec4 terms[LOCAL_X];
+
+void Visit(uint id, uint depth, uint dst, dvec3 p)
+{
+    OctreeNode node;
+    uint kind = Classify(id, depth, p, node);
+    if (kind == INVALID)
+    {
+        atomicMax(teamError, kStatusInvalidTree);
+        return;
+    }
+    if (kind == OPEN)
+    {
+        uint n = node.links.y;
+        uint base = atomicAdd(queued[dst], n);
+        if (base + n > gl_WorkGroupSize.x)
+        {
+            atomicMax(teamError, kStatusTraversalStackOverflow);
+            return;
+        }
+        for (uint i = 0u; i < n; ++i)
+            frontier[dst][base + i] = node.links.x + i;
+        return;
+    }
+
+    uint slot = metadata.counts.x - node.range.x - node.range.y;
+    if (kind == AGGREGATE)
+        task[slot] = uvec2(AGGREGATE, id);
+    else
+        for (uint i = 0u; i < node.range.y; ++i)
+            task[slot + i] = uvec2(LEAF, objectIndices[node.range.x + i]);
 }
 
 void main()
 {
-    uint targetIndex = gl_GlobalInvocationID.x;
-    if (targetIndex >= u_objectCount)
+    uint lane = gl_LocalInvocationID.x;
+    uint target = gl_WorkGroupID.x;
+    task[lane] = uvec2(0u);
+    if (lane == 0u)
     {
-        return;
-    }
-
-    if (controls[targetIndex].initializing != 0u ||
-        metadata.configuration.w == kStatusEmpty)
-    {
-        accelerations[targetIndex].acceleration = vec4(0.0);
-        nextState[targetIndex].velocity = objects[targetIndex].velocity;
-        return;
-    }
-    if (metadata.configuration.w != kStatusValid || metadata.counts.y == 0u ||
-        metadata.counts.y > metadata.configuration.z || !(u_theta > 0.0) ||
-        isnan(u_theta) || isinf(u_theta))
-    {
-        accelerations[targetIndex].acceleration = vec4(0.0);
-        nextState[targetIndex].velocity = objects[targetIndex].velocity;
-        ReportFailure(kStatusInvalidTree);
-        return;
-    }
-
-    dvec3 targetPosition = objects[targetIndex].position.xyz;
-    dvec3 totalAcceleration = dvec3(0.0);
-    dvec3 velocity = objects[targetIndex].velocity.xyz;
-    uint stack[kMaxTraversalStack];
-    uint stackSize = 1u;
-    stack[0] = 0u;
-
-    while (stackSize > 0u)
-    {
-        uint nodeIndex = stack[--stackSize];
-        if (nodeIndex >= metadata.counts.y)
+        treeStatus = atomicAdd(metadata.configuration.w, 0u);
+        queued[0] = 0u;
+        teamError = 0u;
+        if (target < u_objectCount && controls[target].initializing == 0u &&
+            treeStatus != kStatusEmpty)
         {
-            ReportFailure(kStatusInvalidTree);
-            totalAcceleration = vec3(0.0);
-            velocity = objects[targetIndex].velocity.xyz;
-            break;
-        }
-
-        OctreeNode node = nodes[nodeIndex];
-        if ((node.links.w & 1u) == 0u)
-        {
-            ReportFailure(kStatusInvalidTree);
-            totalAcceleration = vec3(0.0);
-            velocity = objects[targetIndex].velocity.xyz;
-            break;
-        }
-
-        if ((node.links.w & kNodeFlagLeaf) != 0u)
-        {
-            uint firstObject = node.range.x;
-            uint leafObjectCount = node.range.y;
-            if (firstObject > metadata.counts.x ||
-                leafObjectCount > metadata.counts.x - firstObject)
+            if (!TreeReady() || metadata.counts.x > gl_WorkGroupSize.x)
+                teamError = kStatusInvalidTree;
+            else
             {
-                ReportFailure(kStatusInvalidTree);
-                totalAcceleration = vec3(0.0);
-                velocity = objects[targetIndex].velocity.xyz;
-                break;
+                queued[0] = 1u;
+                frontier[0][0] = 0u;
             }
-            for (uint offset = 0u; offset < leafObjectCount; ++offset)
-            {
-                uint sourceIndex = objectIndices[firstObject + offset];
-                if (sourceIndex >= u_objectCount)
-                {
-                    ReportFailure(kStatusInvalidTree);
-                    totalAcceleration = vec3(0.0);
-                    velocity = objects[targetIndex].velocity.xyz;
-                    stackSize = 0u;
-                    break;
-                }
-                if (sourceIndex == targetIndex || controls[sourceIndex].initializing != 0u)
-                {
-                    continue;
-                }
-
-                dvec3 delta = objects[sourceIndex].position.xyz - targetPosition;
-                double d = length(delta);
-                if (d <= 0.0)
-                    continue;
-
-                dvec3 direction = delta / d;
-                d *= 1000.0;
-
-                double denominator = d * d + u_epsilon * u_epsilon;
-                double targetMass = physical[targetIndex].massDensity.x;
-                double sourceMass = physical[sourceIndex].massDensity.x;
-
-                double Gforce = u_gravitationalConstant * targetMass * sourceMass / denominator;
-                double acc1 = Gforce / targetMass;
-                dvec3 acc = direction * acc1;
-                totalAcceleration += acc;
-                velocity += acc * u_dt;
-            }
-            continue;
-        }
-
-        if (node.links.y == 0u || node.links.x > metadata.counts.y ||
-            node.links.y > metadata.counts.y - node.links.x ||
-            (node.links.z & 0xFFFFFF00u) != 0u)
-        {
-            ReportFailure(kStatusInvalidTree);
-            totalAcceleration = dvec3(0.0);
-            velocity = objects[targetIndex].velocity.xyz;
-            break;
-        }
-
-        dvec4 aggregate = aggregates[nodeIndex].centerMass;
-        if (any(isnan(aggregate)) || any(isinf(aggregate)))
-        {
-            ReportFailure(kStatusInvalidTree);
-            totalAcceleration = dvec3(0.0);
-            velocity = objects[targetIndex].velocity.xyz;
-            break;
-        }
-
-        dvec3 delta = aggregate.xyz - targetPosition;
-        double d = length(delta);
-        
-        dvec3 nodeMin = node.boundsMinDiameter.xyz;
-        dvec3 nodeMax = node.boundsMax.xyz;
-        bool containsTarget = all(greaterThanEqual(targetPosition, nodeMin)) &&
-                              all(lessThanEqual(targetPosition, nodeMax));
-        bool acceptAggregate = !containsTarget && aggregate.w != 0.0 && d > 0.0 &&
-                               node.boundsMinDiameter.w / d < u_theta;
-        if (acceptAggregate)
-        {
-            dvec3 direction = delta / d;
-            d *= 1000.0;
-
-            double denominator = d * d + u_epsilon * u_epsilon;
-            double targetMass = physical[targetIndex].massDensity.x;
-            double sourceMass = aggregate.w;
-            
-            double Gforce = u_gravitationalConstant * targetMass * sourceMass / denominator;
-            double acc1 = Gforce / targetMass;
-            dvec3 acc = direction * acc1;
-            totalAcceleration += acc;
-            velocity += acc * u_dt;
-            continue;
-        }
-
-        if (stackSize + node.links.y > kMaxTraversalStack)
-        {
-            ReportFailure(kStatusTraversalStackOverflow);
-            totalAcceleration = vec3(0.0);
-            velocity = objects[targetIndex].velocity.xyz;
-            break;
-        }
-
-        uint childRank = 0u;
-        for (uint octant = 0u; octant < 8u; ++octant)
-        {
-            if ((node.links.z & (1u << octant)) == 0u)
-            {
-                continue;
-            }
-            if (childRank >= node.links.y)
-            {
-                ReportFailure(kStatusInvalidTree);
-                totalAcceleration = vec3(0.0);
-                velocity = objects[targetIndex].velocity.xyz;
-                stackSize = 0u;
-                break;
-            }
-            stack[stackSize++] = node.links.x + childRank;
-            ++childRank;
-        }
-        if (childRank != node.links.y)
-        {
-            ReportFailure(kStatusInvalidTree);
-            totalAcceleration = vec3(0.0);
-            velocity = objects[targetIndex].velocity.xyz;
         }
     }
-
-    if (any(isnan(totalAcceleration)) || any(isinf(totalAcceleration)) ||
-        any(isnan(velocity)) ||
-        any(isinf(velocity)) )
+    barrier();
+    uint src = 0u;
+    for (uint depth = 0u; depth <= MAX_DEPTH; ++depth)
     {
-        ReportFailure(kStatusNonFiniteAcceleration);
-        totalAcceleration = vec3(0.0);
-        velocity = objects[targetIndex].velocity.xyz;
+        uint count = queued[src];
+        if (count == 0u || teamError != 0u)
+            break;
+        uint dst = src ^ 1u;
+        if (lane == 0u)
+            queued[dst] = 0u;
+        barrier();
+        if (lane < count)
+            Visit(frontier[src][lane], depth, dst, objects[target].position.xyz);
+        barrier();
+        src = dst;
     }
-    accelerations[targetIndex].acceleration = dvec4(totalAcceleration, 0.0);
-    nextState[targetIndex].velocity = dvec4(velocity, objects[targetIndex].velocity.w);
+
+    barrier();
+    dvec4 term = dvec4(0.0);
+    uvec2 job = task[lane];
+    if (job.x != 0u && !Evaluate(target, job.x, job.y, term))
+        atomicMax(teamError, kStatusInvalidTree);
+    terms[lane] = term;
+    barrier();
+    if (lane == 0u && target < u_objectCount)
+    {
+        dvec3 total = dvec3(0.0);
+        dvec3 velocity = objects[target].velocity.xyz;
+        if (teamError == 0u)
+            for (uint i = 0u; i < min(metadata.counts.x, gl_WorkGroupSize.x); ++i)
+                Accumulate(terms[i], total, velocity);
+        StoreTarget(target, total, velocity, teamError);
+    }
 }
+#else
+void Traverse(uint target)
+{
+    dvec3 total = dvec3(0.0);
+    dvec3 velocity = objects[target].velocity.xyz;
+    if (controls[target].initializing != 0u || treeStatus == kStatusEmpty)
+    {
+        StoreTarget(target, total, velocity, 0u);
+        return;
+    }
+    if (!TreeReady())
+    {
+        StoreTarget(target, total, velocity, kStatusInvalidTree);
+        return;
+    }
+    uvec2 pending[MAX_DEPTH];
+    uint depth = 0u;
+    uint id = 0u;
+    uint error = 0u;
+    for (;;)
+    {
+        OctreeNode node;
+        uint kind = Classify(id, depth, objects[target].position.xyz, node);
+        if (kind == INVALID)
+        {
+            error = kStatusInvalidTree;
+            break;
+        }
+        if (kind == OPEN)
+        {
+            uint first = node.links.x;
+            id = first + node.links.y - 1u;
+            pending[depth] = uvec2(first, id);
+            ++depth;
+            continue;
+        }
+        uint n = kind == LEAF ? node.range.y : 1u;
+        for (uint i = 0u; i < n; ++i)
+        {
+            uint index = kind == LEAF ? objectIndices[node.range.x + i] : id;
+            dvec4 term;
+            if (!Evaluate(target, kind, index, term))
+            {
+                error = kStatusInvalidTree;
+                break;
+            }
+            Accumulate(term, total, velocity);
+        }
+        if (error != 0u)
+            break;
+        while (depth > 0u)
+        {
+            uvec2 siblings = pending[depth - 1u];
+            if (siblings.y > siblings.x)
+                break;
+            --depth;
+        }
+        if (depth == 0u)
+            break;
+        id = --pending[depth - 1u].y;
+    }
+    StoreTarget(target, total, velocity, error);
+}
+
+void main()
+{
+    if (gl_LocalInvocationID.x == 0u)
+        treeStatus = atomicAdd(metadata.configuration.w, 0u);
+    barrier();
+    uint stride = gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+    uint target = gl_GlobalInvocationID.x;
+    while (target < u_objectCount)
+    {
+        Traverse(target);
+        if (stride >= u_objectCount - target)
+            break;
+        target += stride;
+    }
+}
+#endif

@@ -29,6 +29,10 @@ constexpr GLuint kBoundsMaxGroups = 64u;
 constexpr bool kEnableTreeReuse = true;
 constexpr double kRootMargin = 0.001;
 constexpr bool kPrintTreeStats = false;
+constexpr bool kEnableBhTeam = true;
+constexpr GLuint kBhTeamMin = 8u;
+constexpr GLuint kBhDesiredGroups = 32u;
+void InitializeBhVariants();
 constexpr std::size_t kBoundsWords = 16u + 24u * kBoundsMaxGroups;
 constexpr GLintptr kMassBase = kBoundsWords * sizeof(std::uint32_t);
 constexpr std::size_t kMassJobs = kOctreeMaxDepth + 2u;
@@ -172,6 +176,7 @@ void CreateShaderProgram(ShaderPrograms &shaderPrograms)
     shaderPrograms.collisionCompute = CreateComputeProgram("shaders/collision.comp");
     // shaderPrograms.nbodyCompute = CreateComputeProgram("shaders/nbody.comp");
     shaderPrograms.integrateCompute = CreateComputeProgram("shaders/integrate.comp");
+    InitializeBhVariants();
 }
 
 void InitializeComputeUniformLocations(const ShaderPrograms &programs,
@@ -455,6 +460,109 @@ GLuint CompileComputeSource(const std::string &computeSource)
 
     glDeleteShader(computeShader);
     return computeShaderProgram;
+}
+
+struct BhVariant
+{
+    GLuint localX;
+    GLuint dfs = 0;
+    GLuint team = 0;
+};
+
+struct BhLaunch
+{
+    GLuint program;
+    GLuint localX;
+    GLuint groups;
+    bool team;
+};
+
+BhVariant bhVariants[] = {{32u}, {64u}, {128u}, {256u}};
+GLuint bhGroupLimit = 0;
+
+void DestroyBhVariants()
+{
+    for (auto &v : bhVariants)
+    {
+        if (v.team != 0u)
+            glDeleteProgram(v.team);
+        if (v.dfs != 0u)
+            glDeleteProgram(v.dfs);
+        v.team = v.dfs = 0u;
+    }
+    bhGroupLimit = 0u;
+}
+
+void InitializeBhVariants()
+{
+    GLint maxThreads = 0, maxX = 0, maxGroups = 0, sharedBytes = 0;
+    glGetIntegerv(GL_MAX_COMPUTE_WORK_GROUP_INVOCATIONS, &maxThreads);
+    glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_SIZE, 0, &maxX);
+    glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_COUNT, 0, &maxGroups);
+    glGetIntegerv(GL_MAX_COMPUTE_SHARED_MEMORY_SIZE, &sharedBytes);
+    const GLint limit = std::min(maxThreads, maxX);
+    if (limit < 32 || maxGroups < 1)
+        throw std::runtime_error("Insufficient compute resources for Barnes-Hut");
+
+    const auto source = LoadShaderSource("shaders/barnes_hut.comp");
+    const auto end = source.find('\n');
+    if (source.compare(0, 8, "#version") != 0 || end == std::string::npos)
+        throw std::runtime_error("Missing #version in barnes_hut.comp");
+    DestroyBhVariants();
+    bhGroupLimit = static_cast<GLuint>(maxGroups);
+    try
+    {
+        for (auto &v : bhVariants)
+        {
+            if (v.localX > static_cast<GLuint>(limit))
+                break;
+            auto compile = [&](bool team)
+            {
+                std::string code = source;
+                code.insert(end + 1, "#define LOCAL_X " + std::to_string(v.localX) +
+                            (team ? "\n#define BH_TEAM 1\n" : "\n#define BH_TEAM 0\n"));
+                return CompileComputeSource(code);
+            };
+            // The default program already implements DFS with 32 lanes.
+            if (v.localX != 32u)
+                v.dfs = compile(false);
+            // Conservative shared-memory budget including alignment.
+            if (kEnableBhTeam && sharedBytes >= static_cast<GLint>(64u * v.localX + 256u))
+                v.team = compile(true);
+        }
+    }
+    catch (...)
+    {
+        DestroyBhVariants();
+        throw;
+    }
+}
+
+BhLaunch SelectBhLaunch(GLuint defaultProgram, GLuint n)
+{
+    if (n == 0u || bhGroupLimit == 0u || defaultProgram == 0u)
+        throw std::logic_error("Invalid Barnes-Hut dispatch");
+
+    if (kEnableBhTeam && n >= kBhTeamMin && n <= bhGroupLimit)
+    {
+        for (const auto &v : bhVariants)
+            if (v.team != 0u && n <= v.localX)
+                return {v.team, v.localX, n, true};
+    }
+
+    BhLaunch launch{defaultProgram, 32u, 0u, false};
+    for (const auto &v : bhVariants)
+    {
+        if (v.dfs != 0u && n / v.localX >= kBhDesiredGroups)
+        {
+            launch.program = v.dfs;
+            launch.localX = v.localX;
+        }
+    }
+    const GLuint needed = 1u + (n - 1u) / launch.localX;
+    const GLuint safeLimit = std::numeric_limits<GLuint>::max() / launch.localX;
+    launch.groups = std::min({needed, bhGroupLimit, safeLimit});
+    return launch;
 }
 
 struct BoundsVariant
@@ -1779,15 +1887,18 @@ void RunBarnesHutCompute(GLuint computeShaderProgram, const ComputeUniformLocati
         throw std::invalid_argument("Invalid Barnes-Hut object count, theta, or softening value");
     }
 
-    constexpr GLuint localSizeX = 64;
-    const GLuint groupCountX = static_cast<GLuint>((objectCount + localSizeX - 1) / localSizeX);
-    glUseProgram(computeShaderProgram);
+    const auto launch = SelectBhLaunch(computeShaderProgram, static_cast<GLuint>(objectCount));
+    if constexpr (kPrintTreeStats)
+        std::cout << "BH mode=" << (launch.team ? "team" : "dfs")
+                  << " N=" << objectCount << " localX=" << launch.localX
+                  << " groupsX=" << launch.groups << '\n';
+    glUseProgram(launch.program);
     glUniform1ui(locations.barnesHutObjectCount, static_cast<GLuint>(objectCount));
     glUniform1d(locations.barnesHutGravitationalConstant, kGravitationalConstant);
     glUniform1d(locations.barnesHutEpsilon, epsilon);
     glUniform1d(locations.barnesHutTheta, theta);
     glUniform1d(locations.barnesHutDt, timeStep);
-    glDispatchCompute(groupCountX, 1, 1);
+    glDispatchCompute(launch.groups, 1, 1);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
 #if defined(_DEBUG) || !defined(NDEBUG)
@@ -2015,6 +2126,7 @@ void Cleanup(const ShaderPrograms &shaderPrograms)
     glDeleteVertexArrays(1, &gridVAO);
     glDeleteBuffers(1, &gridEBO);
     gpuMemoryManager.Shutdown();
+    DestroyBhVariants();
     DestroyBoundsVariants();
     glDeleteProgram(shaderPrograms.gridRendering);
     glDeleteProgram(shaderPrograms.gridCompute);
