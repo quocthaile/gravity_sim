@@ -8,14 +8,6 @@ struct ObjectState
     dvec4 velocity;
 };
 
-struct ObjectControl
-{
-    uint initializing;
-    uint launched;
-    uint target;
-    uint id;
-};
-
 struct OctreeNode
 {
     uvec4 links;
@@ -47,6 +39,18 @@ layout(std430, binding = 7) buffer OctreeNodesBuffer
 layout(std430, binding = 8) buffer ObjectIndexListBuffer
 {
     uint objectIndices[];
+};
+layout(std430, binding = 9) buffer TemporaryStorage
+{
+    uint rebuildReasonMask;
+    uint lastN;
+    uint rebuilds;
+    uint reuses;
+    uint lastCheckReasonMask;
+    uint activeTotal;
+    uint reserved0;
+    uint reserved1;
+    uint rootBins[8];
 };
 layout(std430, binding = 10) buffer OctreeMetadataBuffer
 {
@@ -89,6 +93,17 @@ void SetBuildFailure(uint status)
 
 void main()
 {
+    lastCheckReasonMask = rebuildReasonMask;
+
+    if (rebuildReasonMask == 0u)
+    {
+        ++reuses;
+        return;
+    }
+
+    ++rebuilds;
+    lastN = u_objectCount;
+    rebuildReasonMask = 0u;
     if (u_objectCount > u_objectCapacity ||
         metadata.configuration.w == 5u)
     {
@@ -125,16 +140,7 @@ void main()
         return;
     }
 
-    uint sortedIndex = 0u;
-    for (uint objectIndex = 0u; objectIndex < u_objectCount; ++objectIndex)
-    {
-        if (controls[objectIndex].initializing == 0u)
-        {
-            objectIndices[sortedIndex] = objectIndex;
-            ++sortedIndex;
-        }
-    }
-    if (sortedIndex != activeCount)
+    if (activeTotal != activeCount || activeCount > u_objectCount)
     {
         SetBuildFailure(6u);
         return;
@@ -192,15 +198,18 @@ void main()
         uint octantCounts[8];
         for (uint octant = 0u; octant < 8u; ++octant)
         {
-            octantCounts[octant] = 0u;
+                        octantCounts[octant] = nodeIndex == 0u ? rootBins[octant] : 0u;
         }
         double nodeSide = node.boundsMinDiameter.w;
         dvec3 nodeMin = node.boundsMinDiameter.xyz;
-        for (uint offset = 0u; offset < objectCount; ++offset)
+        if (nodeIndex != 0u)
         {
-            uint objectIndex = objectIndices[objectStart + offset];
-            uint octant = GetOctant(objects[objectIndex].position.xyz, nodeMin, nodeSide);
-            ++octantCounts[octant];
+            for (uint offset = 0u; offset < objectCount; ++offset)
+            {
+                uint objectIndex = objectIndices[objectStart + offset];
+                uint octant = GetOctant(objects[objectIndex].position.xyz, nodeMin, nodeSide);
+                ++octantCounts[octant];
+            }
         }
 
         uint childCount = 0u;

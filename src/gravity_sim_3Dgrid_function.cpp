@@ -26,7 +26,10 @@ ObjectMesh objectMesh;
 namespace
 {
 constexpr GLuint kBoundsMaxGroups = 64u;
-constexpr std::size_t kBoundsWords = 8u + 16u * kBoundsMaxGroups;
+constexpr bool kEnableTreeReuse = true;
+constexpr double kRootMargin = 0.001; // Fraction of the longest extent per side.
+constexpr bool kPrintTreeStats = false;
+constexpr std::size_t kBoundsWords = 16u + 16u * kBoundsMaxGroups;
 void ValidateOctreeStorageCapacity(std::size_t objectCapacity, std::size_t nodeCapacity)
 {
     GLint64 maxStorageBlockSize = 0;
@@ -57,7 +60,7 @@ void ValidateOctreeStorageCapacity(std::size_t objectCapacity, std::size_t nodeC
     validateBuffer("ObjectIndexList", sizeof(GpuObjectIndex), objectCapacity);
     validateBuffer("ObjectLeafIndex", sizeof(GpuObjectIndex), objectCapacity);
     validateBuffer("OctreeMetadata", sizeof(GpuOctreeMetadata), 1);
-        validateBuffer("TemporaryStorage", sizeof(std::uint32_t), kBoundsWords);
+    validateBuffer("TemporaryStorage", sizeof(std::uint32_t), kBoundsWords);
 }
 
 void ResetOctreeMetadata()
@@ -71,8 +74,7 @@ void ValidateOctreeBindings()
 {
     constexpr BufferRole octreeRoles[] = {
         BufferRole::MassField,      BufferRole::OctreeNodes,     BufferRole::ObjectIndexList,
-        BufferRole::OctreeMetadata, BufferRole::ObjectLeafIndex,
-        BufferRole::TemporaryStorage,
+        BufferRole::OctreeMetadata, BufferRole::ObjectLeafIndex, BufferRole::TemporaryStorage,
     };
 
     for (const BufferRole role : octreeRoles)
@@ -461,7 +463,11 @@ void InitializeBoundsVariants()
     glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_SIZE, 0, &maxX);
     glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_COUNT, 0, &maxGroups);
     glGetIntegerv(GL_MAX_COMPUTE_SHARED_MEMORY_SIZE, &sharedBytes);
-    const GLint limit = std::min({maxThreads, maxX, sharedBytes / 64});
+
+    constexpr GLint fixedBytes = 128;
+    constexpr GLint perLaneBytes = 72;
+    const GLint limit = std::min({maxThreads, maxX,
+                                  (sharedBytes - fixedBytes) / perLaneBytes});
     if (limit < 32 || maxGroups < 1)
         throw std::runtime_error("Insufficient compute resources for bounding box");
 
@@ -508,7 +514,25 @@ void DispatchBounds(GLuint defaultProgram, const ComputeUniformLocations &locati
     glUseProgram(selected.program);
     glUniform1ui(locations.boundingBoxObjectCount, objectCount);
     glUniform1ui(locations.boundingBoxObjectCapacity, capacity);
-    glDispatchCompute(groups, 1, 1);
+    // glDispatchCompute(groups, 1, 1);
+    glUniform1ui(3, groups);
+    glUniform1ui(4, kEnableTreeReuse ? 1u : 0u);
+    glUniform1d(5, kRootMargin);
+    const auto runPass = [](GLuint pass, GLuint count)
+    {
+        glUniform1ui(2, pass);
+        glDispatchCompute(count, 1, 1);
+        glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+    };
+    if (groups == 1u)
+    {
+        runPass(4u, 1u);
+        return;
+    }
+    runPass(0u, groups); // Check all previous leaves.
+    runPass(1u, groups); // Reset and reduce only for a rebuild.
+    runPass(2u, 1u);     // Exclusive offsets for at most 64 groups.
+    runPass(3u, groups); // Stable scatter and root histogram.
 }
 } // namespace
 
@@ -928,8 +952,8 @@ void ComputePipeline(const std::vector<glm::vec4> &gridVertices)
     gpuMemoryManager.Create({BufferRole::TemporaryStorage, GL_SHADER_STORAGE_BUFFER,
                              GpuStorageMode::GpuResident, CpuAccess::None, MappingMode::None,
                              sizeof(std::uint32_t), kBoundsWords});
-    const std::uint32_t zero = 0;
-    gpuMemoryManager.Upload(BufferRole::TemporaryStorage, &zero, sizeof(zero), 1);
+    const std::uint32_t header[16] = {};
+    gpuMemoryManager.Upload(BufferRole::TemporaryStorage, header, sizeof(header), 16);
     ResetOctreeMetadata();
     ValidateOctreeBindings();
     InitializeBoundsVariants();
@@ -942,35 +966,6 @@ void ComputePipeline(const std::vector<glm::vec4> &gridVertices)
                              GpuStorageMode::GpuResident, CpuAccess::None, MappingMode::None,
                              sizeof(glm::vec4), gridVertices.size()});
 }
-
-// void RunNBodyCompute(GLuint computeShaderProgram, const ComputeUniformLocations &locations,
-//                      size_t objectCount, double epsilon)
-// {
-//     if (objectCount == 0)
-//     {
-//         return;
-//     }
-
-//     constexpr GLuint localSizeX = 64;
-//     const GLuint groupCountX = static_cast<GLuint>((objectCount + localSizeX - 1) / localSizeX);
-
-//     glUseProgram(computeShaderProgram);
-
-//     glUniform1ui(locations.nbodyObjectCount, static_cast<GLuint>(objectCount));
-//     glUniform1d(locations.nbodyGravitationalConstant, kGravitationalConstant);
-//     glUniform1d(locations.nbodyEpsilon, epsilon);
-
-//     glDispatchCompute(groupCountX, 1, 1);
-//     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-
-//     static size_t lastReportedObjectCount = std::numeric_limits<size_t>::max();
-//     if (objectCount != lastReportedObjectCount)
-//     {
-//         std::cout << "GPU N-body dispatch: objects=" << objectCount
-//                   << ", work groups=" << groupCountX << " x 1 x 1" << std::endl;
-//         lastReportedObjectCount = objectCount;
-//     }
-// }
 
 namespace
 {
@@ -1565,13 +1560,25 @@ void RunOctreeConstruction(GLuint boundingBoxShaderProgram, GLuint octreeBuildSh
     glMemoryBarrier(GL_CLIENT_MAPPED_BUFFER_BARRIER_BIT);
     DispatchBounds(boundingBoxShaderProgram, locations, static_cast<GLuint>(objectCount),
                    static_cast<GLuint>(objectCapacity));
-    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+    // glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
     glUseProgram(octreeBuildShaderProgram);
     glUniform1ui(locations.octreeBuildObjectCount, static_cast<GLuint>(objectCount));
     glUniform1ui(locations.octreeBuildObjectCapacity, static_cast<GLuint>(objectCapacity));
     glDispatchCompute(1, 1, 1);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+    if constexpr (kPrintTreeStats)
+    {
+        // Diagnostic readback only. Disable for all timed runs.
+        std::uint32_t stats[6] = {};
+        glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+        const auto &scratch = gpuMemoryManager.Get(BufferRole::TemporaryStorage);
+        glBindBuffer(GL_COPY_READ_BUFFER, scratch.Handle());
+        glGetBufferSubData(GL_COPY_READ_BUFFER, 0, sizeof(stats), stats);
+        glBindBuffer(GL_COPY_READ_BUFFER, 0);
+        std::cout << "Tree rebuild attempts=" << stats[2] << " reuse=" << stats[3]
+                  << " reason=" << stats[4] << " compacted=" << stats[5] << '\n';
+    }
 
 #if defined(_DEBUG) || !defined(NDEBUG)
     glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);

@@ -5,6 +5,14 @@
 #endif
 layout(local_size_x = LOCAL_X) in;
 
+struct OctreeNode
+{
+    uvec4 links;
+    uvec4 range;
+    dvec4 boundsMinDiameter;
+    dvec4 boundsMax;
+};
+
 struct ObjectState
 {
     dvec4 position;
@@ -35,12 +43,20 @@ layout(std430, binding = 3) readonly buffer ObjectControlBuffer
 {
     ObjectControl controls[];
 };
+layout(std430, binding = 7) readonly buffer TreeBuffer
+{
+    OctreeNode nodes[];
+};
+layout(std430, binding = 8) writeonly buffer IndexBuffer
+{
+    uint objectIndices[];
+};
 layout(std430, binding = 10) buffer OctreeMetadataBuffer
 {
     OctreeMetadata metadata;
 };
 
-layout(std430, binding = 11) writeonly buffer ObjectLeafIndexBuffer
+layout(std430, binding = 11) buffer ObjectLeafIndexBuffer
 {
     uint objectLeafIndices[];
 };
@@ -51,10 +67,17 @@ struct PartialBounds
     dvec4 hi; // xyz = max, w = invalid position flag
 };
 
-layout(std430, binding = 9) coherent buffer TemporaryStorage
+layout(std430, binding = 9) buffer TemporaryStorage
 {
-    uint completed;
-    // std430 aligns the first dvec4 to byte 32.
+    uint dirty;
+    uint lastN;
+    uint rebuilds;
+    uint reuses;
+    uint lastReason;
+    uint activeTotal;
+    uint reserved0;
+    uint reserved1;
+    uint rootBins[8];
     PartialBounds partials[];
 };
 
@@ -63,6 +86,15 @@ layout(location = 0) uniform uint u_objectCount;
 layout(location = 1) uniform uint u_objectCapacity;
 shared dvec4 minima[LOCAL_X];
 shared dvec4 maxima[LOCAL_X];
+// 0 = validate, 1 = partials, 2 = finish, 3 = scatter, 4 = fused single group.
+layout(location = 2) uniform uint u_pass;
+layout(location = 3) uniform uint u_groups;
+layout(location = 4) uniform uint u_reuse;
+layout(location = 5) uniform double u_rootMargin;
+shared uint prefix[2][LOCAL_X];
+shared uint bins[8];
+shared uint reason;
+shared dvec4 rootBox;
 
 void SetInvalidBounds()
 {
@@ -109,6 +141,7 @@ void FinishBounds(dvec4 lo, dvec4 hi)
                                 max(max(abs(boundsMin.y), abs(boundsMax.y)),
                                     max(abs(boundsMin.z), abs(boundsMax.z))));
     double padding = max(max(longestExtent, coordinateScale) * 1.0e-5, 1.0e-4);
+    padding = max(padding, longestExtent * u_rootMargin);
     double sideLength = longestExtent + 2.0 * padding;
 
     if (any(isnan(extent)) || any(isinf(extent)) || isnan(sideLength) || isinf(sideLength) ||
@@ -133,69 +166,233 @@ void FinishBounds(dvec4 lo, dvec4 hi)
     metadata.configuration.w = 1u;
 }
 
-void main()
+uint CheckSlot(uint i)
 {
-    uint lane = gl_LocalInvocationID.x;
-    uint stride = gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+    uint leaf = objectLeafIndices[i];
+    if (controls[i].initializing != 0u)
+        return leaf == 0xFFFFFFFFu ? 0u : 4u;
+    if (leaf == 0xFFFFFFFFu)
+        return 4u;
+    if (leaf >= metadata.counts.y)
+        return 2u;
+    OctreeNode node = nodes[leaf];
+    if (node.links.w != 3u || node.range.y == 0u)
+        return 2u;
+    dvec3 p = objects[i].position.xyz;
+    if (any(isnan(p)) || any(isinf(p)))
+        return 16u;
+    // Upper faces are excluded, matching GetOctant's >= midpoint rule.
+    if (any(lessThan(p, node.boundsMinDiameter.xyz)) ||
+        any(greaterThanEqual(p, node.boundsMax.xyz)) ||
+        any(lessThan(p, metadata.rootBoundsMinDiameter.xyz)) ||
+        any(greaterThanEqual(p, metadata.rootBoundsMax.xyz)))
+        return 8u;
+    return 0u;
+}
+
+uint CheckTree(uint first, uint step)
+{
+    if (u_reuse == 0u)
+        return 1u;
+    if (lastN != u_objectCount || u_objectCount > u_objectCapacity)
+        return 2u;
+    bool emptyTree = metadata.configuration.w == 2u && metadata.counts.x == 0u &&
+                     metadata.counts.y == 0u && metadata.counts.w == 0xFFFFFFFFu;
+    bool validTree = metadata.configuration.w == 3u && metadata.counts.w == 0u &&
+                     metadata.counts.x > 0u && metadata.counts.x <= u_objectCount &&
+                     metadata.counts.y > 0u && metadata.counts.y <= metadata.configuration.z;
+    if ((!validTree && !emptyTree) || metadata.configuration.x != 16u ||
+        metadata.configuration.y != 1u || metadata.configuration.z != uint(nodes.length()))
+        return 2u;
+    uint result = 0u;
+    for (uint i = first; i < u_objectCount; i += step)
+        result |= CheckSlot(i);
+    return result;
+}
+
+// Groups own consecutive ranges. This preserves order even beyond the group cap.
+uvec2 InputRange(uint g)
+{
+    uint n = min(u_objectCount, u_objectCapacity);
+    uint q = n / u_groups;
+    uint r = n % u_groups;
+    uint begin = g * q + min(g, r);
+    return uvec2(begin, begin + q + uint(g < r));
+}
+
+void ReduceRange(uint lane, uvec2 span)
+{
+    uint stride = u_groups * gl_WorkGroupSize.x;
+    for (uint i = gl_GlobalInvocationID.x; i < u_objectCapacity; i += stride)
+        objectLeafIndices[i] = 0xFFFFFFFFu;
+
     dvec4 lo = dvec4(dvec3(3.402823466e+38), 0.0);
     dvec4 hi = dvec4(dvec3(-3.402823466e+38), 0.0);
-
-    // Reset the full capacity. Only active objects contribute to the bounds.
-    for (uint i = gl_GlobalInvocationID.x; i < u_objectCapacity; i += stride)
+    for (uint i = span.x + lane; i < span.y; i += gl_WorkGroupSize.x)
     {
-        objectLeafIndices[i] = 0xFFFFFFFFu;
-        if (i >= u_objectCount || controls[i].initializing != 0u)
+        if (controls[i].initializing != 0u)
             continue;
         dvec3 p = objects[i].position.xyz;
         if (any(isnan(p)) || any(isinf(p)))
-        {
             hi.w = 1.0;
-            continue;
-        }
         lo.xyz = min(lo.xyz, p);
         hi.xyz = max(hi.xyz, p);
         lo.w += 1.0;
     }
-
     minima[lane] = lo;
     maxima[lane] = hi;
     barrier();
-    for (uint halfSize = gl_WorkGroupSize.x / 2u; halfSize > 0u; halfSize >>= 1u)
+    for (uint h = gl_WorkGroupSize.x / 2u; h > 0u; h >>= 1u)
     {
-        if (lane < halfSize)
+        if (lane < h)
         {
-            dvec4 a = minima[lane + halfSize];
-            dvec4 b = maxima[lane + halfSize];
+            dvec4 a = minima[lane + h];
             lo = dvec4(min(lo.xyz, a.xyz), lo.w + a.w);
-            hi = max(hi, b);
+            hi = max(hi, maxima[lane + h]);
             minima[lane] = lo;
             maxima[lane] = hi;
         }
         barrier();
     }
-    if (lane != 0u)
-        return;
+}
 
-    uint groups = gl_NumWorkGroups.x;
-    if (groups > 1u)
+void FinishGroups()
+{
+    dvec4 lo = partials[0].lo;
+    dvec4 hi = partials[0].hi;
+    uint offset = 0u;
+    for (uint j = 0u; j < u_groups; ++j)
     {
-        uint g = gl_WorkGroupID.x;
-        partials[g].lo = lo;
-        partials[g].hi = hi;
-        memoryBarrierBuffer();
-        // Only the last publisher reads all partials. No workgroup spins.
-        if (atomicAdd(completed, 1u) != groups - 1u)
-            return;
-        memoryBarrierBuffer();
-        lo = partials[0].lo;
-        hi = partials[0].hi;
-        for (uint j = 1u; j < groups; ++j)
-        {
-            dvec4 a = partials[j].lo;
-            lo = dvec4(min(lo.xyz, a.xyz), lo.w + a.w);
-            hi = max(hi, partials[j].hi);
-        }
-        atomicExchange(completed, 0u);
+        dvec4 p = partials[j].lo;
+        lo.xyz = min(lo.xyz, p.xyz);
+        hi = max(hi, partials[j].hi);
+        partials[j].lo.w = double(offset);
+        offset += uint(p.w);
     }
+    lo.w = double(offset);
     FinishBounds(lo, hi);
+    activeTotal = 0u;
+    for (uint k = 0u; k < 8u; ++k)
+        rootBins[k] = 0u;
+}
+
+void CompactRange(uint lane, uvec2 span, uint base, dvec4 box, bool identity)
+{
+    if (lane < 8u)
+        bins[lane] = 0u;
+    barrier();
+    uint cursor = base;
+    dvec3 mid = box.xyz + dvec3(box.w * 0.5);
+    for (uint start = span.x; start < span.y; start += gl_WorkGroupSize.x)
+    {
+        uint i = start + lane;
+        uint keep = 0u;
+        if (i < span.y)
+            keep = uint(controls[i].initializing == 0u);
+        uint rank = lane;
+        uint total = min(span.y - start, gl_WorkGroupSize.x);
+        // With every slot active the exclusive prefix is simply the lane.
+        if (!identity)
+        {
+            prefix[0][lane] = keep;
+            barrier();
+            uint src = 0u;
+            for (uint d = 1u; d < gl_WorkGroupSize.x; d <<= 1u)
+            {
+                uint sum = prefix[src][lane];
+                if (lane >= d)
+                    sum += prefix[src][lane - d];
+                prefix[src ^ 1u][lane] = sum;
+                barrier();
+                src ^= 1u;
+            }
+            rank = prefix[src][lane] - keep;
+            total = prefix[src][gl_WorkGroupSize.x - 1u];
+        }
+        if (keep != 0u)
+        {
+            objectIndices[cursor + rank] = i;
+            dvec3 p = objects[i].position.xyz;
+            uint oct = uint(p.x >= mid.x) | (uint(p.y >= mid.y) << 1u) |
+                       (uint(p.z >= mid.z) << 2u);
+            atomicAdd(bins[oct], 1u);
+        }
+        cursor += total;
+        barrier(); // All lanes consumed the last row before the next tile.
+    }
+    if (u_groups == 1u)
+    {
+        if (lane == 0u)
+            activeTotal = cursor;
+        if (lane < 8u)
+            rootBins[lane] = bins[lane];
+    }
+    else
+    {
+        if (lane == 0u)
+            atomicAdd(activeTotal, cursor - base);
+        if (lane < 8u)
+            atomicAdd(rootBins[lane], bins[lane]);
+    }
+}
+
+void main()
+{
+    uint lane = gl_LocalInvocationID.x;
+    uint g = gl_WorkGroupID.x;
+    uvec2 span = InputRange(g);
+    if (u_pass == 0u || u_pass == 4u)
+    {
+        if (lane == 0u)
+            reason = 0u;
+        barrier();
+        uint bad = CheckTree(gl_GlobalInvocationID.x, u_groups * gl_WorkGroupSize.x);
+        if (bad != 0u)
+            atomicOr(reason, bad);
+        memoryBarrierBuffer();
+        barrier();
+        if (u_pass == 0u)
+        {
+            if (lane == 0u && reason != 0u)
+                atomicOr(dirty, reason);
+            return;
+        }
+        // Fused path: the entire dispatch consists of exactly one workgroup.
+        if (lane == 0u)
+            dirty = reason;
+        if (reason == 0u)
+            return;
+        ReduceRange(lane, span);
+        if (lane == 0u)
+        {
+            FinishBounds(minima[0], maxima[0]);
+            rootBox = metadata.rootBoundsMinDiameter;
+        }
+        barrier();
+        CompactRange(lane, span, 0u, rootBox, uint(minima[0].w) == u_objectCount);
+        return;
+    }
+
+    // Multi-group path. C++ separates all cross-group dependencies.
+    if (dirty == 0u)
+        return;
+    if (u_pass == 1u)
+    {
+        ReduceRange(lane, span);
+        if (lane == 0u)
+        {
+            partials[g].lo = minima[0];
+            partials[g].hi = maxima[0];
+        }
+    }
+    else if (u_pass == 2u)
+    {
+        if (lane == 0u)
+            FinishGroups();
+    }
+    else if (u_pass == 3u && metadata.configuration.w == 1u)
+    {
+        CompactRange(lane, span, uint(partials[g].lo.w), metadata.rootBoundsMinDiameter,
+                     metadata.counts.x == u_objectCount);
+    }
 }
