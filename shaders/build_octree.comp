@@ -7,6 +7,9 @@ layout(local_size_x = LOCAL_X) in;
 const uint MAX_DEPTH = 16u;
 const uint FINISH = MAX_DEPTH + 2u;
 const uint FUSED = MAX_DEPTH + 3u;
+const uint MIGRATE = MAX_DEPTH + 4u;
+const uint PUBLISH_DENSE = 1u;
+const uint REMAP_ONLY = 2u;
 const uint NONE = 0xFFFFFFFFu;
 
 struct PoolSlot
@@ -176,6 +179,195 @@ void SetBuildFailure(uint status)
     metadata.configuration.w = status;
 }
 
+uint OldSlot(uint obj)
+{
+    if (obj >= u_objectCount)
+        return NONE;
+    uint leaf = objectLeafIndices[obj];
+    if (leaf >= metadata.counts.y)
+        return NONE;
+    OctreeNode n = nodes[leaf];
+    if (n.links.w != 3u || n.range.y != 1u || n.range.x >= metadata.counts.x ||
+        objectIndices[n.range.x] != obj)
+        return NONE;
+    return n.range.w;
+}
+
+bool PlaceObject(uint obj)
+{
+    dvec3 p = objects[obj].position.xyz;
+    dvec4 box = metadata.rootBoundsMinDiameter;
+    if (any(lessThan(p, box.xyz)) || any(greaterThanEqual(p, metadata.rootBoundsMax.xyz)))
+        return false;
+    uint id = poolRoot;
+    for (uint d = 0u; d <= MAX_DEPTH; ++d)
+    {
+        uint child = slots[id].firstChild;
+        if (child == NONE)
+        {
+            if (slots[id].objectCount != 1u || slots[id].objectIndex != NONE)
+                return false; // Occupied destination requires a split.
+            slots[id].objectIndex = obj;
+            return true;
+        }
+        if (d == MAX_DEPTH)
+            return false;
+        uint oct = GetOctant(p, box.xyz, box.w);
+        uint prev = NONE;
+        for (uint i = 0u; i < 8u && child != NONE; ++i)
+        {
+            if (child >= nextUnused || slots[child].parentIndex != id)
+                return false;
+            if (slots[child].octant >= oct)
+                break;
+            prev = child;
+            child = slots[child].nextSibling;
+        }
+        if (child != NONE && (child >= nextUnused || slots[child].octant < oct))
+            return false;
+        if (child == NONE || slots[child].octant != oct)
+        {
+            uint fresh = AllocateSlot(id, oct);
+            if (fresh == NONE)
+                return false;
+            slots[fresh].objectCount = 1u;
+            slots[fresh].objectIndex = obj;
+            slots[fresh].nextSibling = child;
+            if (prev == NONE)
+                slots[id].firstChild = fresh;
+            else
+                slots[prev].nextSibling = fresh;
+            for (uint up = 0u; up <= MAX_DEPTH; ++up)
+            {
+                if (id >= nextUnused)
+                    return false;
+                ++slots[id].objectCount;
+                if (id == poolRoot)
+                    return true;
+                id = slots[id].parentIndex;
+            }
+            return false;
+        }
+        id = child;
+        box.w *= 0.5;
+        if ((oct & 1u) != 0u) box.x += box.w;
+        if ((oct & 2u) != 0u) box.y += box.w;
+        if ((oct & 4u) != 0u) box.z += box.w;
+    }
+    return false;
+}
+
+bool PruneVacancy(uint id)
+{
+    if (id >= nextUnused)
+        return false;
+    if (slots[id].objectIndex != NONE)
+        return true; // Another mover filled this leaf.
+    for (uint d = 0u; d <= MAX_DEPTH; ++d)
+    {
+        if (id >= nextUnused || slots[id].objectCount == 0u)
+            return false;
+        uint parent = slots[id].parentIndex;
+        if (slots[id].objectCount == 1u)
+        {
+            if (id == poolRoot || parent >= nextUnused || slots[id].firstChild != NONE)
+                return false;
+            uint prev = NONE;
+            uint cur = slots[parent].firstChild;
+            for (uint j = 0u; j < 8u && cur != id; ++j)
+            {
+                if (cur >= nextUnused)
+                    return false;
+                prev = cur;
+                cur = slots[cur].nextSibling;
+            }
+            if (cur != id)
+                return false;
+            if (prev == NONE)
+                slots[parent].firstChild = slots[id].nextSibling;
+            else
+                slots[prev].nextSibling = slots[id].nextSibling;
+            if (!ReleaseSlot(id))
+                return false;
+        }
+        else
+        {
+            --slots[id].objectCount;
+            if (id == poolRoot)
+                return true;
+        }
+        id = parent;
+    }
+    return false;
+}
+
+bool MigrateBatch()
+{
+    if (moveCount == 0u || moveCount > metadata.counts.x ||
+        metadata.counts.z != metadata.counts.x || poolRoot >= nextUnused ||
+        nextUnused > uint(slots.length()) || liveCount != metadata.counts.y ||
+        liveCount + freeCount != nextUnused || slots[poolRoot].objectCount != metadata.counts.x)
+        return false;
+
+    for (uint i = 0u; i < moveCount; ++i)
+    {
+        uint obj = objectIndices[u_objectCapacity + i];
+        uint key = OldSlot(obj);
+        if (key >= nextUnused || slots[key].firstChild != NONE ||
+            slots[key].objectCount != 1u || slots[key].objectIndex != obj)
+            return false;
+        slots[key].objectIndex = NONE;
+    }
+    for (uint i = 0u; i < moveCount; ++i)
+        if (!PlaceObject(objectIndices[u_objectCapacity + i]))
+            return false;
+
+    if (liveCount == metadata.counts.y)
+    {
+        // Pure permutation. Convert B to old dense leaf IDs before changing the reverse map.
+        for (uint i = 0u; i < moveCount; ++i)
+        {
+            uint obj = objectIndices[u_objectCapacity + i];
+            objectIndices[u_objectCapacity + i] = objectLeafIndices[obj];
+        }
+        for (uint i = 0u; i < moveCount; ++i)
+        {
+            uint leaf = objectIndices[u_objectCapacity + i];
+            uint incoming = slots[nodes[leaf].range.w].objectIndex;
+            if (incoming >= u_objectCount)
+                return false;
+            objectIndices[nodes[leaf].range.x] = incoming;
+            objectLeafIndices[incoming] = leaf;
+        }
+        publishPool = REMAP_ONLY;
+        return true;
+    }
+
+    for (uint i = 0u; i < moveCount; ++i)
+        if (!PruneVacancy(OldSlot(objectIndices[u_objectCapacity + i])))
+            return false;
+    if (slots[poolRoot].objectCount != metadata.counts.x ||
+        nextUnused != liveCount + freeCount)
+        return false;
+    publishPool = PUBLISH_DENSE;
+    metadata.configuration.w = 1u;
+    return true;
+}
+
+void TryMigration()
+{
+    publishPool = 0u;
+    if (rebuildReasonMask == 8u)
+    {
+        uint before = recycled;
+        if (MigrateBatch())
+            rebuildReasonMask = 0u;
+        else
+            recycled = before; // Full rebuild replaces all tentative edits in this frame.
+    }
+    moveCount = 0u;
+}
+
 void BeginBuild()
 {
     // Never dispatch stale work, even on reuse, invalid input or an empty tree.
@@ -186,17 +378,27 @@ void BeginBuild()
     }
     failure = 0u;
     leafCount = 0u;
-    lastCheckReasonMask = rebuildReasonMask;
+    lastCheckReasonMask = publishPool != 0u ? 8u : rebuildReasonMask;
 
-    if (rebuildReasonMask == 0u)
+    if (publishPool == REMAP_ONLY)
+    {
+        ++updates;
+        return; // The schedule and all dense ranges remain valid.
+    }
+    if (publishPool == 0u && rebuildReasonMask == 0u)
     {
         ++reuses;
         return;
     }
     for (uint d = 0u; d <= MAX_DEPTH + 1u; ++d)
         massJobs[d] = uvec4(0u, 1u, 1u, 0u);
-    ResetPool();
-    ++rebuilds;
+    if (publishPool == 0u)
+    {
+        ResetPool();
+        ++rebuilds;
+    }
+    else
+        activeTotal = metadata.counts.x;
     lastN = u_objectCount;
     rebuildReasonMask = 0u;
     if (u_objectCount > u_objectCapacity ||
@@ -238,7 +440,7 @@ void BeginBuild()
 
     if (metadata.configuration.x != MAX_DEPTH || metadata.configuration.y != 1u ||
         nodeCapacity != uint(nodes.length()) || activeTotal != activeCount ||
-        nodeCapacity != uint(slots.length()))
+        nodeCapacity != uint(slots.length()) || activeCount > u_objectCount)
     {
         SetBuildFailure(6u);
         return;
@@ -253,13 +455,16 @@ void BeginBuild()
         return;
     }
 
-    poolRoot = AllocateSlot(NONE, NONE);
-    if (poolRoot != 0u)
+    if (publishPool == 0u)
     {
-        SetBuildFailure(4u);
-        return;
+        poolRoot = AllocateSlot(NONE, NONE);
+        if (poolRoot != 0u)
+        {
+            SetBuildFailure(4u);
+            return;
+        }
+        slots[poolRoot].objectCount = activeCount;
     }
-    slots[poolRoot].objectCount = activeCount;
 
     nodes[0].links = uvec4(0u, 0u, 0u, 1u);
     nodes[0].range = uvec4(0u, activeCount, 0u, poolRoot);
@@ -332,6 +537,7 @@ bool EmitChildren(uint id, OctreeNode node, uint depth, uint nextFirst,
 
     uint first = nextFirst + offset;
     uint rank = 0u;
+    uint slotId = publishPool == PUBLISH_DENSE ? slots[node.range.w].firstChild : NONE;
     double halfSide = side * 0.5;
     for (uint oct = 0u; oct < 8u; ++oct)
     {
@@ -342,16 +548,75 @@ bool EmitChildren(uint id, OctreeNode node, uint depth, uint nextFirst,
         if ((oct & 1u) != 0u) childMin.x += halfSide;
         if ((oct & 2u) != 0u) childMin.y += halfSide;
         if ((oct & 4u) != 0u) childMin.z += halfSide;
-        uint sibling = rank < children ? child + 1u : NONE;
-        slots[child] = PoolSlot(node.range.w, NONE, sibling, oct, bins[oct], NONE);
+        if (publishPool == 0u)
+        {
+            uint sibling = rank < children ? child + 1u : NONE;
+            slots[child] = PoolSlot(node.range.w, NONE, sibling, oct, bins[oct], NONE);
+            slotId = child;
+        }
+        else if (slotId >= nextUnused || slots[slotId].octant != oct)
+        {
+            atomicMax(failure, 9u);
+            return false;
+        }
         nodes[child].links = uvec4(0u, 0u, 0u, 1u);
-        nodes[child].range = uvec4(cursor[oct], bins[oct], next, child);
+        nodes[child].range = uvec4(cursor[oct], bins[oct], next, slotId);
+        if (publishPool == PUBLISH_DENSE)
+            slotId = slots[slotId].nextSibling;
         nodes[child].boundsMinDiameter = dvec4(childMin, halfSide);
         nodes[child].boundsMax = dvec4(childMin + dvec3(halfSide), 0.0);
     }
     nodes[id].links = uvec4(first, children, mask, 1u);
-    slots[node.range.w].firstChild = first;
+    if (publishPool == 0u)
+        slots[node.range.w].firstChild = first;
     return true;
+}
+
+void PublishNode(uint id, uint depth, uint nextFirst)
+{
+    OctreeNode node = nodes[id];
+    uint key = node.range.w;
+    if (key >= nextUnused || slots[key].objectCount != node.range.y ||
+        node.range.x >= metadata.counts.x || node.range.y > metadata.counts.x - node.range.x)
+    {
+        atomicMax(failure, 9u);
+        return;
+    }
+    uint child = slots[key].firstChild;
+    if (child == NONE)
+    {
+        uint obj = slots[key].objectIndex;
+        if (obj >= u_objectCount || node.range.y != 1u)
+        {
+            atomicMax(failure, 9u);
+            return;
+        }
+        objectIndices[node.range.x] = obj;
+        objectLeafIndices[obj] = id;
+        nodes[id].links.w = 3u;
+        atomicAdd(leafCount, 1u);
+        return;
+    }
+    uint bins[8], cursor[8];
+    for (uint oct = 0u; oct < 8u; ++oct)
+        bins[oct] = 0u;
+    for (uint j = 0u; j < 8u && child != NONE; ++j)
+    {
+        if (child >= nextUnused || slots[child].parentIndex != key ||
+            slots[child].octant >= 8u)
+        {
+            atomicMax(failure, 9u);
+            return;
+        }
+        bins[slots[child].octant] = slots[child].objectCount;
+        child = slots[child].nextSibling;
+    }
+    if (child != NONE || depth >= MAX_DEPTH)
+    {
+        atomicMax(failure, 9u);
+        return;
+    }
+    EmitChildren(id, node, depth, nextFirst, bins, cursor);
 }
 
 void ProcessNode(uint id, uint depth, uint nextFirst)
@@ -560,6 +825,12 @@ void ProcessLevel(uint depth)
         return;
     }
     uint stride = gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+    if (publishPool == PUBLISH_DENSE)
+    {
+        for (uint i = gl_GlobalInvocationID.x; i < count; i += stride)
+            PublishNode(first + i, depth, first + count);
+        return;
+    }
     if (depth == 0u || wideCount[depth] == 0u)
     {
         for (uint i = gl_GlobalInvocationID.x; i < count; i += stride)
@@ -625,8 +896,18 @@ void FinishBuild()
     }
     massJobs[0].x = 1u;
     massJobs[MAX_DEPTH + 1u] = uvec4(top, 0u, 0u, first);
-    nextUnused = first; // first means total number of nodes at all depth
-    liveCount = first;
+    if (publishPool == 0u)
+    {
+        nextUnused = first;
+        liveCount = first;
+    }
+    else if (first != liveCount)
+    {
+        SetBuildFailure(9u);
+        return;
+    }
+    else
+        ++updates;
     metadata.counts.y = first;
     metadata.counts.z = leafCount;
     metadata.configuration.w = 3u;
@@ -634,6 +915,12 @@ void FinishBuild()
 
 void main()
 {
+    if (u_pass == MIGRATE)
+    {
+        if (gl_GlobalInvocationID.x == 0u)
+            TryMigration();
+        return;
+    }
     if (u_pass == FUSED)
     {
         if (gl_LocalInvocationID.x == 0u)

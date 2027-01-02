@@ -48,6 +48,7 @@ std::size_t ScratchWords(std::size_t nodeCapacity)
 static_assert(kMassBase == 6208 && sizeof(GLuint) == 4u);
 constexpr GLuint kBuildFinish = kOctreeMaxDepth + 2u;
 constexpr GLuint kBuildFused = kOctreeMaxDepth + 3u;
+constexpr GLuint kMigrate = kOctreeMaxDepth + 4u;
 constexpr GLintptr kLevelBase = 64;
 constexpr GLintptr kLevelStride = 16;
 static_assert(kOctreeMaxDepth == 16u && kOctreeLeafCapacity == 1u);
@@ -696,10 +697,10 @@ void InitializeBoundsVariants()
     }
 }
 
-void DispatchBounds(GLuint defaultProgram, const ComputeUniformLocations &locations,
+void DispatchBounds(GLuint defaultProgram, GLuint defaultBuild, const ComputeUniformLocations &locations,
                     GLuint objectCount, GLuint capacity)
 {
-    if (boundsGroupLimit == 0 || defaultProgram == 0)
+    if (boundsGroupLimit == 0 || defaultProgram == 0 || defaultBuild == 0)
         throw std::logic_error("Bounding box programs are not initialized");
 
     BoundsVariant selected{defaultProgram, 32};
@@ -723,12 +724,17 @@ void DispatchBounds(GLuint defaultProgram, const ComputeUniformLocations &locati
         glDispatchCompute(count, 1, 1);
         glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
     };
+        runPass(0u, groups);
+    glUseProgram(selected.buildProgram != 0u ? selected.buildProgram : defaultBuild);
+    glUniform1ui(locations.octreeBuildObjectCount, objectCount);
+    glUniform1ui(locations.octreeBuildObjectCapacity, capacity);
+    runPass(kMigrate, 1u);
+    glUseProgram(selected.program);
     if (groups == 1u)
     {
         runPass(4u, 1u);
         return;
     }
-    runPass(0u, groups); // Check all previous leaves.
     runPass(1u, groups); // Reset and reduce only for a rebuild.
     runPass(2u, 1u);     // Exclusive offsets for at most 64 groups.
     runPass(3u, groups); // Compact into B and publish per-group histograms.
@@ -1911,7 +1917,7 @@ void RunOctreeConstruction(GLuint boundingBoxShaderProgram, GLuint octreeBuildSh
     }
 
     glMemoryBarrier(GL_CLIENT_MAPPED_BUFFER_BARRIER_BIT);
-    DispatchBounds(boundingBoxShaderProgram, locations, static_cast<GLuint>(objectCount),
+    DispatchBounds(boundingBoxShaderProgram, octreeBuildShaderProgram, locations, static_cast<GLuint>(objectCount),
                    static_cast<GLuint>(objectCapacity));
 
     DispatchTree(octreeBuildShaderProgram, locations, static_cast<GLuint>(objectCount),
@@ -1929,9 +1935,9 @@ void RunOctreeConstruction(GLuint boundingBoxShaderProgram, GLuint octreeBuildSh
         glGetBufferSubData(GL_COPY_READ_BUFFER, kPoolHeaderWord * 4u, sizeof(pool), &pool);
         std::cout << "Pool live=" << pool.liveCount << " free=" << pool.freeCount
                   << " next=" << pool.nextUnused << " root=" << pool.root
-                  << " updates=" << pool.updates << " splits=" << pool.splits
-                  << " merges=" << pool.merges << " expansions=" << pool.expansions
-                  << " recycled=" << pool.recycled << '\n';
+                  << " updates=" << pool.updates << " publish=" << pool.publish
+                  << " splits=" << pool.splits << " merges=" << pool.merges
+                  << " expansions=" << pool.expansions << " recycled=" << pool.recycled << '\n';
         std::uint32_t table[kOctreeMaxDepth + 1u][4] = {};
         std::uint32_t wide[kOctreeMaxDepth + 1u] = {};
         glGetBufferSubData(GL_COPY_READ_BUFFER, kLevelBase, sizeof(table), table);

@@ -79,7 +79,8 @@ layout(std430, binding = 9) buffer TemporaryStorage
     uint reserved0;
     uint reserved1;
     uint rootBins[8];
-    PartialBounds partials[];
+    PartialBounds partials[64];
+    layout(offset = 6496) uint moveCount;
 };
 
 // Identical uniform locations across all LOCAL_X variants.
@@ -200,10 +201,11 @@ uint CheckSlot(uint i)
     if (any(isnan(p)) || any(isinf(p)))
         return 16u;
     // Upper faces are excluded, matching GetOctant's >= midpoint rule.
-    if (any(lessThan(p, node.boundsMinDiameter.xyz)) ||
-        any(greaterThanEqual(p, node.boundsMax.xyz)) ||
-        any(lessThan(p, metadata.rootBoundsMinDiameter.xyz)) ||
+    if (any(lessThan(p, metadata.rootBoundsMinDiameter.xyz)) ||
         any(greaterThanEqual(p, metadata.rootBoundsMax.xyz)))
+        return 32u; // Outside root
+    if (any(lessThan(p, node.boundsMinDiameter.xyz)) ||
+        any(greaterThanEqual(p, node.boundsMax.xyz)))
         return 8u;
     return 0u;
 }
@@ -224,11 +226,21 @@ uint CheckTree(uint first, uint step)
         return 2u;
     uint result = 0u;
     for (uint i = first; i < u_objectCount; i += step)
-        result |= CheckSlot(i);
+    {
+        uint reasonBits = CheckSlot(i);
+        if (reasonBits == 8u)
+        {
+            uint ticket = atomicAdd(moveCount, 1u);
+            if (ticket < u_objectCapacity)
+                objectIndices[u_objectCapacity + ticket] = i;
+            else
+                reasonBits |= 2u;
+        }
+        result |= reasonBits;
+    }
     return result;
 }
 
-// Groups own consecutive ranges. This preserves order even beyond the group cap.
 uvec2 InputRange(uint g)
 {
     uint n = min(u_objectCount, u_objectCapacity);
@@ -417,7 +429,7 @@ void main()
     uint lane = gl_LocalInvocationID.x;
     uint g = gl_WorkGroupID.x;
     uvec2 span = InputRange(g);
-    if (u_pass == 0u || u_pass == 4u)
+        if (u_pass == 0u)
     {
         if (lane == 0u)
             reason = 0u;
@@ -427,16 +439,13 @@ void main()
             atomicOr(reason, bad);
         memoryBarrierBuffer();
         barrier();
-        if (u_pass == 0u)
-        {
-            if (lane == 0u && reason != 0u)
-                atomicOr(rebuildReasonMask, reason);
-            return;
-        }
-        // Fused path: the entire dispatch consists of exactly one workgroup.
-        if (lane == 0u)
-            rebuildReasonMask = reason;
-        if (reason == 0u)
+        if (lane == 0u && reason != 0u)
+            atomicOr(rebuildReasonMask, reason);
+        return;
+    }
+    if (u_pass == 4u)
+    {
+        if (rebuildReasonMask == 0u)
             return;
         ReduceRange(lane, span);
         if (lane == 0u)
