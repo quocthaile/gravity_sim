@@ -7,6 +7,14 @@ layout(local_size_x = LOCAL_X) in;
 const uint MAX_DEPTH = 16u;
 const uint FINISH = MAX_DEPTH + 2u;
 const uint FUSED = MAX_DEPTH + 3u;
+const uint NONE = 0xFFFFFFFFu;
+
+struct PoolSlot
+{
+    uint parentIndex, firstChild, nextSibling, octant;
+    uint objectCount, objectIndex;
+};
+
 
 struct Level
 {
@@ -64,6 +72,11 @@ layout(std430, binding = 9) coherent buffer TemporaryStorage
     Level levels[MAX_DEPTH + 1u]; // offset 64, stride 16 bytes
     uint wideCount[MAX_DEPTH + 1u];
     layout(offset = 6208) uvec4 massJobs[MAX_DEPTH + 2u];
+    layout(offset = 6496) uint moveCount;
+    uint poolRoot, nextUnused, freeHead;
+    uint liveCount, freeCount, publishPool, updates;
+    uint splits, merges, expansions, recycled;
+    PoolSlot slots[]; // offset 6544, stride 24
 };
 layout(std430, binding = 10) buffer OctreeMetadataBuffer
 {
@@ -107,8 +120,56 @@ uint GetOctant(dvec3 position, dvec3 nodeMin, double nodeSide)
     return octant;
 }
 
+void ResetPool()
+{
+    poolRoot = NONE;
+    nextUnused = 0u;
+    freeHead = NONE;
+    liveCount = 0u;
+    freeCount = 0u;
+    publishPool = 0u;
+    moveCount = 0u;
+}
+
+uint AllocateSlot(uint parent, uint oct)
+{
+    uint id = freeHead;
+    if (id != NONE)
+    {
+        if (id >= nextUnused || freeCount == 0u || slots[id].objectCount != 0u)
+            return NONE;
+        freeHead = slots[id].nextSibling;
+        --freeCount;
+        ++recycled;
+    }
+    else
+    {
+        if (nextUnused >= uint(slots.length()))
+            return NONE;
+        id = nextUnused++;
+    }
+    slots[id] = PoolSlot(parent, NONE, NONE, oct, 0u, NONE);
+    ++liveCount;
+    return id;
+}
+
+// Caller detaches the node first. A freed slot uses nextSibling as nextFree.
+bool ReleaseSlot(uint id)
+{
+    if (id >= nextUnused || id == poolRoot || liveCount == 0u ||
+        slots[id].firstChild != NONE || slots[id].objectCount == 0u)
+        return false;
+    slots[id] = PoolSlot(NONE, NONE, freeHead, NONE, 0u, NONE);
+    freeHead = id;
+    ++freeCount;
+    --liveCount;
+    return true;
+}
+
+
 void SetBuildFailure(uint status)
 {
+    ResetPool();
     metadata.counts.y = 0u;
     metadata.counts.z = 0u;
     metadata.counts.w = 0xFFFFFFFFu;
@@ -134,6 +195,7 @@ void BeginBuild()
     }
     for (uint d = 0u; d <= MAX_DEPTH + 1u; ++d)
         massJobs[d] = uvec4(0u, 1u, 1u, 0u);
+    ResetPool();
     ++rebuilds;
     lastN = u_objectCount;
     rebuildReasonMask = 0u;
@@ -176,7 +238,7 @@ void BeginBuild()
 
     if (metadata.configuration.x != MAX_DEPTH || metadata.configuration.y != 1u ||
         nodeCapacity != uint(nodes.length()) || activeTotal != activeCount ||
-        activeCount > u_objectCount)
+        nodeCapacity != uint(slots.length()))
     {
         SetBuildFailure(6u);
         return;
@@ -191,8 +253,16 @@ void BeginBuild()
         return;
     }
 
+    poolRoot = AllocateSlot(NONE, NONE);
+    if (poolRoot != 0u)
+    {
+        SetBuildFailure(4u);
+        return;
+    }
+    slots[poolRoot].objectCount = activeCount;
+
     nodes[0].links = uvec4(0u, 0u, 0u, 1u);
-    nodes[0].range = uvec4(0u, activeCount, 0u, 0u);
+    nodes[0].range = uvec4(0u, activeCount, 0u, poolRoot);
     nodes[0].boundsMinDiameter = dvec4(rootMin, rootSide);
     nodes[0].boundsMax = dvec4(rootMin + dvec3(rootSide), 0.0);
     metadata.counts.y = 1u;
@@ -272,13 +342,15 @@ bool EmitChildren(uint id, OctreeNode node, uint depth, uint nextFirst,
         if ((oct & 1u) != 0u) childMin.x += halfSide;
         if ((oct & 2u) != 0u) childMin.y += halfSide;
         if ((oct & 4u) != 0u) childMin.z += halfSide;
+        uint sibling = rank < children ? child + 1u : NONE;
+        slots[child] = PoolSlot(node.range.w, NONE, sibling, oct, bins[oct], NONE);
         nodes[child].links = uvec4(0u, 0u, 0u, 1u);
-        nodes[child].range = uvec4(cursor[oct], bins[oct], next, 0u);
+        nodes[child].range = uvec4(cursor[oct], bins[oct], next, child);
         nodes[child].boundsMinDiameter = dvec4(childMin, halfSide);
         nodes[child].boundsMax = dvec4(childMin + dvec3(halfSide), 0.0);
     }
     nodes[id].links = uvec4(first, children, mask, 1u);
-    nodes[id].range = uvec4(start, count, depth, 0u);
+    slots[node.range.w].firstChild = first;
     return true;
 }
 
@@ -311,6 +383,8 @@ void ProcessNode(uint id, uint depth, uint nextFirst)
             if (src != 0u)
                 objectIndices[start + i] = obj;
             objectLeafIndices[obj] = id;
+            if (count == 1u)
+                slots[nodes[id].range.w].objectIndex = obj;
         }
         nodes[id].links.w = 3u;
         atomicAdd(leafCount, 1u);
@@ -435,6 +509,8 @@ void ProcessWide(uint id, uint depth, uint nextFirst)
             if (src != 0u)
                 objectIndices[start + i] = obj;
             objectLeafIndices[obj] = id;
+            if (count == 1u)
+                slots[nodes[id].range.w].objectIndex = obj;
         }
         else
         {
@@ -544,12 +620,13 @@ void FinishBuild()
             else
                 top = d;
         }
-        // xyz = dispatch command, w = first node at this depth.
         massJobs[d] = uvec4(groups, 1u, 1u, first);
         first += width;
     }
     massJobs[0].x = 1u;
     massJobs[MAX_DEPTH + 1u] = uvec4(top, 0u, 0u, first);
+    nextUnused = first; // first means total number of nodes at all depth
+    liveCount = first;
     metadata.counts.y = first;
     metadata.counts.z = leafCount;
     metadata.configuration.w = 3u;

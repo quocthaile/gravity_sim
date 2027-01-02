@@ -34,7 +34,17 @@ void InitializeBhVariants();
 constexpr std::size_t kBoundsWords = 16u + 24u * kBoundsMaxGroups;
 constexpr GLintptr kMassBase = kBoundsWords * sizeof(std::uint32_t);
 constexpr std::size_t kMassJobs = kOctreeMaxDepth + 2u;
-constexpr std::size_t kScratchWords = kBoundsWords + 4u * kMassJobs;
+constexpr std::size_t kPoolHeaderWord = kBoundsWords + 4u * kMassJobs;
+constexpr std::size_t kPoolSlotsWord = kPoolHeaderWord + sizeof(GpuPoolHeader) / 4u;
+static_assert(kPoolHeaderWord * 4u == 6496u && kPoolSlotsWord * 4u == 6544u);
+
+std::size_t ScratchWords(std::size_t nodeCapacity)
+{
+    constexpr std::size_t stride = sizeof(GpuPoolSlot) / sizeof(std::uint32_t);
+    if (nodeCapacity > (std::numeric_limits<std::size_t>::max() - kPoolSlotsWord) / stride)
+        throw std::length_error("Octree pool capacity overflow");
+    return kPoolSlotsWord + nodeCapacity * stride;
+}
 static_assert(kMassBase == 6208 && sizeof(GLuint) == 4u);
 constexpr GLuint kBuildFinish = kOctreeMaxDepth + 2u;
 constexpr GLuint kBuildFused = kOctreeMaxDepth + 3u;
@@ -82,11 +92,16 @@ void ValidateOctreeStorageCapacity(std::size_t objectCapacity, std::size_t nodeC
     validateBuffer("ObjectIndexList", sizeof(GpuObjectIndex), RootIndexCapacity(objectCapacity));
     validateBuffer("ObjectLeafIndex", sizeof(GpuObjectIndex), objectCapacity);
     validateBuffer("OctreeMetadata", sizeof(GpuOctreeMetadata), 1);
-    validateBuffer("TemporaryStorage", sizeof(std::uint32_t), kScratchWords);
+    validateBuffer("TemporaryStorage", sizeof(std::uint32_t), ScratchWords(nodeCapacity));
 }
 
 void ResetOctreeMetadata()
 {
+    std::array<std::uint32_t, kPoolSlotsWord> prefix{};
+    prefix[kPoolHeaderWord + 1u] = kInvalidOctreeIndex; // root
+    prefix[kPoolHeaderWord + 3u] = kInvalidOctreeIndex; // freeHead
+    gpuMemoryManager.Upload(BufferRole::TemporaryStorage, prefix.data(), sizeof(prefix),
+                            prefix.size());
     const GpuOctreeMetadata metadata =
         MakeUninitializedOctreeMetadata(gpuMemoryManager.Get(BufferRole::OctreeNodes).Capacity());
     gpuMemoryManager.Upload(BufferRole::OctreeMetadata, &metadata, sizeof(metadata), 1);
@@ -487,8 +502,6 @@ GLuint bhGridLimit = 0;
 
 BhDim3 SelectBhGrid(GLuint n)
 {
-    // The octree already requires space for 1 + 16*N nodes.
-    // Thus the initial cube and every smaller candidate fit in uint.
     if (n > (std::numeric_limits<GLuint>::max() - 1u) / kOctreeMaxDepth)
         throw std::length_error("Barnes-Hut object count exceeds octree capacity");
 
@@ -953,11 +966,13 @@ void ManageObjectStateBufferCapacity(size_t objectCount)
     gpuMemoryManager.Resize(BufferRole::ObjectLeafIndex, newCapacity);
     gpuMemoryManager.Resize(BufferRole::OctreeNodes, newNodeCapacity);
     gpuMemoryManager.Resize(BufferRole::MassField, newNodeCapacity);
+    gpuMemoryManager.Resize(BufferRole::TemporaryStorage, ScratchWords(newNodeCapacity));
 
     gpuMemoryManager.Get(BufferRole::ObjectIndexList).SetLogicalCount(0);
     gpuMemoryManager.Get(BufferRole::ObjectLeafIndex).SetLogicalCount(0);
     gpuMemoryManager.Get(BufferRole::OctreeNodes).SetLogicalCount(0);
     gpuMemoryManager.Get(BufferRole::MassField).SetLogicalCount(0);
+    gpuMemoryManager.Get(BufferRole::TemporaryStorage).SetLogicalCount(0);
     ResetOctreeMetadata();
     ValidateOctreeBindings();
 
@@ -1217,10 +1232,7 @@ void ComputePipeline(const std::vector<glm::vec4> &gridVertices)
                              sizeof(GpuObjectIndex), objectStateCapacity});
     gpuMemoryManager.Create({BufferRole::TemporaryStorage, GL_SHADER_STORAGE_BUFFER,
                              GpuStorageMode::GpuResident, CpuAccess::None, MappingMode::None,
-                             sizeof(std::uint32_t), kScratchWords});
-    const std::uint32_t initialScratch[kScratchWords] = {};
-    gpuMemoryManager.Upload(BufferRole::TemporaryStorage, initialScratch, sizeof(initialScratch),
-                            kScratchWords);
+                             sizeof(std::uint32_t), ScratchWords(octreeNodeCapacity)});
     ResetOctreeMetadata();
     ValidateOctreeBindings();
     InitializeBoundsVariants();
@@ -1256,6 +1268,75 @@ template <typename T> std::vector<T> ReadOctreeBuffer(BufferRole role, std::size
 }
 
 #if defined(_DEBUG) || !defined(NDEBUG)
+void ValidatePoolDebug(const GpuOctreeMetadata &metadata)
+{
+    const auto &scratch = gpuMemoryManager.Get(BufferRole::TemporaryStorage);
+    GpuPoolHeader pool{};
+    glBindBuffer(GL_COPY_READ_BUFFER, scratch.Handle());
+    glGetBufferSubData(GL_COPY_READ_BUFFER, kPoolHeaderWord * 4u, sizeof(pool), &pool);
+    glBindBuffer(GL_COPY_READ_BUFFER, 0);
+    if (pool.nextUnused > metadata.configuration.z || pool.liveCount != metadata.counts.y ||
+        pool.liveCount > pool.nextUnused || pool.freeCount != pool.nextUnused - pool.liveCount ||
+        (pool.liveCount == 0 ? pool.root != kInvalidOctreeIndex : pool.root >= pool.nextUnused))
+        throw std::runtime_error("Invalid persistent node pool counters");
+
+    std::vector<GpuPoolSlot> slots(pool.nextUnused);
+    if (!slots.empty())
+    {
+        glBindBuffer(GL_COPY_READ_BUFFER, scratch.Handle());
+        glGetBufferSubData(GL_COPY_READ_BUFFER, kPoolSlotsWord * 4u,
+                           slots.size() * sizeof(GpuPoolSlot), slots.data());
+        glBindBuffer(GL_COPY_READ_BUFFER, 0);
+    }
+    std::vector<bool> seen(pool.nextUnused, false);
+    auto freeId = pool.freeHead;
+    for (std::uint32_t i = 0; i < pool.freeCount; ++i)
+    {
+        if (freeId >= slots.size() || seen[freeId] || slots[freeId].objectCount != 0u)
+            throw std::runtime_error("Invalid pool free list");
+        seen[freeId] = true;
+        freeId = slots[freeId].nextSibling;
+    }
+    if (freeId != kInvalidOctreeIndex)
+        throw std::runtime_error("Unterminated pool free list");
+    if (pool.liveCount == 0u)
+        return;
+    const auto dense = ReadOctreeBuffer<GpuOctreeNode>(BufferRole::OctreeNodes, pool.liveCount);
+    const auto indices =
+        ReadOctreeBuffer<GpuObjectIndex>(BufferRole::ObjectIndexList, metadata.counts.x);
+    if (dense[0].range.w != pool.root || slots[pool.root].parentIndex != kInvalidOctreeIndex ||
+        slots[pool.root].nextSibling != kInvalidOctreeIndex)
+        throw std::runtime_error("Pool root mismatch");
+    for (const auto &node : dense)
+    {
+        const auto id = node.range.w;
+        if (id >= slots.size() || seen[id] || slots[id].objectCount != node.range.y ||
+            node.range.y == 0u || node.links.x > dense.size() ||
+            node.links.y > dense.size() - node.links.x)
+            throw std::runtime_error("Invalid dense-to-pool mapping");
+        seen[id] = true;
+        const auto &slot = slots[id];
+        if (node.links.y == 0u && node.range.y == 1u &&
+            (node.range.x >= indices.size() || slot.objectIndex != indices[node.range.x]))
+            throw std::runtime_error("Pool leaf object mismatch");
+        auto child = slot.firstChild;
+        std::uint32_t rank = 0;
+        for (std::uint32_t oct = 0; oct < 8u; ++oct)
+        {
+            if ((node.links.z & (1u << oct)) == 0u)
+                continue;
+            if (rank >= node.links.y || child >= slots.size() ||
+                dense[node.links.x + rank].range.w != child || slots[child].parentIndex != id ||
+                slots[child].octant != oct)
+                throw std::runtime_error("Pool parent or child mismatch");
+            ++rank;
+            child = slots[child].nextSibling;
+        }
+        if (child != kInvalidOctreeIndex || rank != node.links.y)
+            throw std::runtime_error("Invalid pool sibling chain");
+    }
+}
+
 void ValidateOctreeDebug(std::size_t objectCount)
 {
     const GpuBuffer &metadataBuffer = gpuMemoryManager.Get(BufferRole::OctreeMetadata);
@@ -1298,6 +1379,8 @@ void ValidateOctreeDebug(std::size_t objectCount)
                                  std::to_string(metadata.rootBoundsMax.y) + "," +
                                  std::to_string(metadata.rootBoundsMax.z) + ")");
     }
+    if (status == GpuOctreeBuildStatus::Valid || status == GpuOctreeBuildStatus::Empty)
+        ValidatePoolDebug(metadata);
     if (expectedActiveCount == 0)
     {
         if (status != GpuOctreeBuildStatus::Empty || metadata.counts.y != 0u ||
@@ -1842,6 +1925,13 @@ void RunOctreeConstruction(GLuint boundingBoxShaderProgram, GLuint octreeBuildSh
         const auto &scratch = gpuMemoryManager.Get(BufferRole::TemporaryStorage);
         glBindBuffer(GL_COPY_READ_BUFFER, scratch.Handle());
         glGetBufferSubData(GL_COPY_READ_BUFFER, 0, sizeof(stats), stats);
+        GpuPoolHeader pool{};
+        glGetBufferSubData(GL_COPY_READ_BUFFER, kPoolHeaderWord * 4u, sizeof(pool), &pool);
+        std::cout << "Pool live=" << pool.liveCount << " free=" << pool.freeCount
+                  << " next=" << pool.nextUnused << " root=" << pool.root
+                  << " updates=" << pool.updates << " splits=" << pool.splits
+                  << " merges=" << pool.merges << " expansions=" << pool.expansions
+                  << " recycled=" << pool.recycled << '\n';
         std::uint32_t table[kOctreeMaxDepth + 1u][4] = {};
         std::uint32_t wide[kOctreeMaxDepth + 1u] = {};
         glGetBufferSubData(GL_COPY_READ_BUFFER, kLevelBase, sizeof(table), table);
@@ -2006,53 +2096,18 @@ void RunIntegration(GLuint computeShaderProgram, const ComputeUniformLocations &
 
 void RunObjectStateSync(GLFWwindow *window, size_t &objectCount)
 {
-    // 1. Update CPU-side properties of the object being created (mass/rs/radius).
     UpdateInitializingObject(window);
 
-    // 2. Resize/materialize GPU object buffers when the object count changes.
     const size_t currentObjectCount = objs.size();
     if (currentObjectCount != objectCount)
     {
         SynchronizeObjectStateBuffers(objectCount, currentObjectCount);
     }
-
-    // 3. Push the initializing object's properties to the GPU. Must run after step 2 because
-    //    SynchronizeObjectGpuProperties skips indices beyond the buffers' LogicalCount.
     if (!objs.empty() && objs.back().initializing)
     {
         SynchronizeObjectGpuProperties(objs.size() - 1);
     }
 }
-
-// void RunGpuStateTransition(GLuint nbodyShaderProgram, GLuint integrateShaderProgram,
-//                            const ComputeUniformLocations &locations, size_t objectCount,
-//                            double epsilon, bool paused, double timeStep)
-// {
-//     if (objectCount == 0)
-//     {
-//         return;
-//     }
-
-//     // Ensure that any CPU writes to persistently mapped buffers are visible to the GPU before
-//     running glMemoryBarrier(GL_CLIENT_MAPPED_BUFFER_BARRIER_BIT);
-//     // Run the N-body compute shader to calculate accelerations based on current positions and
-//     masses. RunNBodyCompute(nbodyShaderProgram, locations, objectCount, epsilon);
-//     // Run the integration compute shader
-//     RunIntegration(integrateShaderProgram, locations, objectCount, paused, timeStep);
-//     // Ping-pong the current and next state buffers for the next frame's computations.
-//     gpuMemoryManager.SwapCurrentNext();
-
-//     static bool reportedRoles = false;
-//     if (!reportedRoles)
-//     {
-//         std::cout << "GPU state roles after first transition: CurrentState buffer="
-//                   << gpuMemoryManager.Get(BufferRole::CurrentState).Handle()
-//                   << ", NextState buffer=" <<
-//                   gpuMemoryManager.Get(BufferRole::NextState).Handle()
-//                   << std::endl;
-//         reportedRoles = true;
-//     }
-// }
 
 void RunBarnesHutStateTransition(GLuint barnesHutShaderProgram, GLuint collisionShaderProgram,
                                  GLuint integrateShaderProgram,
@@ -2615,28 +2670,3 @@ std::vector<Object> LoadObjectsFromInputFile(const std::string &objectFilePath)
               << std::endl;
     return loadedObjects;
 }
-
-// GLuint CreateObjectCellID(const std::vector<Object> &objects, GLuint &cellIDBuffer)
-// {
-//     std::vector<GLuint> cellIDs(objects.size());
-//     for (size_t i = 0; i < objects.size(); ++i)
-//     {
-//         const Object &obj = objects[i];
-//         glm::ivec3 cellIndex = glm::ivec3(
-//             static_cast<int>((obj.position.x + gridSize / 2.0f) / (gridSize / gridDivisions)),
-//             static_cast<int>((obj.position.y + gridSize / 2.0f) / (gridSize / gridDivisions)),
-//             static_cast<int>((obj.position.z + gridSize / 2.0f) / (gridSize / gridDivisions)));
-//         cellIDs[i] = static_cast<GLuint>(cellIndex.x + cellIndex.y * (gridDivisions + 1) +
-//                                           cellIndex.z * (gridDivisions + 1) * (gridDivisions +
-//                                           1));
-//     }
-
-//     glGenBuffers(1, &cellIDBuffer);
-//     glBindBuffer(GL_SHADER_STORAGE_BUFFER, cellIDBuffer);
-//     glBufferData(GL_SHADER_STORAGE_BUFFER, cellIDs.size() * sizeof(GLuint), cellIDs.data(),
-//                  GL_STATIC_DRAW);
-//     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-//     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, cellIDBuffer);
-
-//     return cellIDBuffer;
-// }

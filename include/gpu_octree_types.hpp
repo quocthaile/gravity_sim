@@ -55,10 +55,27 @@ struct alignas(16) GpuMassAggregate
     glm::dvec4 centerMass{};
 };
 
+struct GpuPoolSlot
+{
+    std::uint32_t parentIndex, firstChild, nextSibling, octant;
+    std::uint32_t objectCount, objectIndex;
+};
+
+struct GpuPoolHeader
+{
+    std::uint32_t moveCount, root, nextUnused, freeHead;
+    std::uint32_t liveCount, freeCount, publish, updates;
+    std::uint32_t splits, merges, expansions, recycled;
+};
+
+static_assert(sizeof(GpuPoolSlot) == 24 && offsetof(GpuPoolSlot, objectCount) == 16);
+static_assert(sizeof(GpuPoolHeader) == 48 && offsetof(GpuPoolHeader, liveCount) == 16);
+
+
 struct alignas(16) GpuOctreeNode
 {
     glm::uvec4 links{};
-    glm::uvec4 range{};
+    glm::uvec4 range{}; // first object, count, depth, persistent pool ID
     glm::dvec4 boundsMinDiameter{};
     glm::dvec4 boundsMax{};
 };
