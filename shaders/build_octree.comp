@@ -193,6 +193,26 @@ uint OldSlot(uint obj)
     return n.range.w;
 }
 
+bool SplitLeaf(uint id, dvec4 box)
+{
+    uint resident = slots[id].objectIndex;
+    if (resident >= u_objectCount || slots[id].objectCount != 1u ||
+        slots[id].firstChild != NONE)
+        return false;
+
+    uint oct = GetOctant(objects[resident].position.xyz, box.xyz, box.w);
+    uint child = AllocateSlot(id, oct);
+    if (child == NONE)
+        return false;
+
+    slots[child].objectCount = 1u;
+    slots[child].objectIndex = resident;
+    slots[id].objectIndex = NONE;
+    slots[id].firstChild = child;
+    ++splits;
+    return true;
+}
+
 bool PlaceObject(uint obj)
 {
     dvec3 p = objects[obj].position.xyz;
@@ -205,10 +225,20 @@ bool PlaceObject(uint obj)
         uint child = slots[id].firstChild;
         if (child == NONE)
         {
-            if (slots[id].objectCount != 1u || slots[id].objectIndex != NONE)
-                return false; // Occupied destination requires a split.
-            slots[id].objectIndex = obj;
-            return true;
+            if (slots[id].objectCount != 1u)
+                return false;
+            uint resident = slots[id].objectIndex;
+            if (resident == NONE)
+            {
+                slots[id].objectIndex = obj;
+                return true;
+            }
+            if (d == MAX_DEPTH || resident >= u_objectCount ||
+                all(equal(objects[resident].position.xyz, p)))
+                return false; // Let the full builder handle a depth-limit bucket.
+            if (!SplitLeaf(id, box))
+                return false;
+            child = slots[id].firstChild;
         }
         if (d == MAX_DEPTH)
             return false;
@@ -257,12 +287,13 @@ bool PlaceObject(uint obj)
     return false;
 }
 
-bool PruneVacancy(uint id)
+bool PruneVacancy(uint id, out uint mergeRoot)
 {
-    if (id >= nextUnused)
+    mergeRoot = NONE;
+    if (id >= nextUnused || slots[id].objectCount == 0u)
         return false;
-    if (slots[id].objectIndex != NONE)
-        return true; // Another mover filled this leaf.
+    if (slots[id].firstChild != NONE || slots[id].objectIndex != NONE)
+        return true;
     for (uint d = 0u; d <= MAX_DEPTH; ++d)
     {
         if (id >= nextUnused || slots[id].objectCount == 0u)
@@ -293,12 +324,53 @@ bool PruneVacancy(uint id)
         else
         {
             --slots[id].objectCount;
+            if (slots[id].objectCount == 1u)
+                mergeRoot = id;
             if (id == poolRoot)
                 return true;
         }
         id = parent;
     }
     return false;
+}
+
+bool MergeSingleton(uint id)
+{
+    if (id == NONE)
+        return true;
+    if (id >= nextUnused)
+        return false;
+    if (slots[id].objectCount == 0u)
+        return true; // A later removal or an earlier merge already freed it.
+    if (slots[id].objectCount != 1u)
+        return false;
+
+    // Find the only remaining object. A single child can still hold many objects.
+    uint leaf = id;
+    for (uint d = 0u; d < MAX_DEPTH && slots[leaf].firstChild != NONE; ++d)
+    {
+        uint child = slots[leaf].firstChild;
+        if (child >= nextUnused || slots[child].parentIndex != leaf ||
+            slots[child].nextSibling != NONE || slots[child].objectCount != 1u)
+            return false;
+        leaf = child;
+    }
+    uint survivor = slots[leaf].objectIndex;
+    if (slots[leaf].firstChild != NONE || survivor >= u_objectCount)
+        return false;
+
+    // Fold from the leaf upward. ReleaseSlot only accepts detached leaves.
+    while (leaf != id)
+    {
+        uint parent = slots[leaf].parentIndex;
+        slots[parent].firstChild = NONE;
+        slots[parent].objectIndex = survivor;
+        if (!ReleaseSlot(leaf))
+            return false;
+        ++merges;
+        leaf = parent;
+    }
+    return true;
 }
 
 bool MigrateBatch()
@@ -344,7 +416,15 @@ bool MigrateBatch()
     }
 
     for (uint i = 0u; i < moveCount; ++i)
-        if (!PruneVacancy(OldSlot(objectIndices[u_objectCapacity + i])))
+    {
+        uint src = OldSlot(objectIndices[u_objectCapacity + i]);
+        uint candidate;
+        if (!PruneVacancy(src, candidate))
+            return false;
+        objectIndices[u_objectCapacity + i] = candidate;
+    }
+    for (uint i = 0u; i < moveCount; ++i)
+        if (!MergeSingleton(objectIndices[u_objectCapacity + i]))
             return false;
     if (slots[poolRoot].objectCount != metadata.counts.x ||
         nextUnused != liveCount + freeCount)
@@ -359,11 +439,15 @@ void TryMigration()
     publishPool = 0u;
     if (rebuildReasonMask == 8u)
     {
-        uint before = recycled;
+        uvec3 before = uvec3(splits, merges, recycled);
         if (MigrateBatch())
             rebuildReasonMask = 0u;
         else
-            recycled = before; // Full rebuild replaces all tentative edits in this frame.
+        {
+            splits = before.x;
+            merges = before.y;
+            recycled = before.z;
+        }
     }
     moveCount = 0u;
 }
@@ -611,7 +695,7 @@ void PublishNode(uint id, uint depth, uint nextFirst)
         bins[slots[child].octant] = slots[child].objectCount;
         child = slots[child].nextSibling;
     }
-    if (child != NONE || depth >= MAX_DEPTH)
+    if (child != NONE || depth >= MAX_DEPTH || node.range.y <= 1u)
     {
         atomicMax(failure, 9u);
         return;
